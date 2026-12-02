@@ -37,3 +37,21 @@ Revision 5:
     Added support for macros.
     Fixed bug in macro processor.
     Fixed bug in macro processor that caused segfault.
+
+Revision 6:
+    Fixed segfault when an INCLUDE is not the first line of code or when several files are included.
+    Fixed handling of included files that contain no code.
+    Fixed infinite loop on empty segments (consecutive ORGs or ORG at the end of the file).
+    Added error when the source contains no code after ORG statements.
+    Fixed out of bounds write when the lowest ORG is not 0. The output image now always starts at address 0.
+    Fixed buffer overflow and wrong extension handling for MIF and COE file names.
+    Keywords (INCLUDE, MACRO, ENDMACRO, EQU), mnemonics, `HIGH/`LOW, and command line options must now match exactly instead of by prefix.
+    Unknown command line options are now reported as errors.
+    Added check that register operands can be encoded (R0-R17 octal, LIV0-LIV7, RIV0-RIV7).
+    Merged MOVE, ADD, AND, and XOR encoders into a single function.
+    Macro instance messages are only printed with -DEBUG.
+    Debug output no longer passes NULL strings to printf.
+    Moved code out of header files: label_hash.c and range_sort.c are now separate compilation units.
+    Replaced segment heap sort with qsort.
+    Fixed all compiler warnings and freed label map collision nodes.
+    Removed -march=native from the Makefile.

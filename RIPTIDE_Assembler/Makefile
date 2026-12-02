@@ -1,19 +1,20 @@
-CFLAGS=-std=c99 -pedantic -Wall -Wextra -Wconversion -D_XOPEN_SOURCE -march=native -O3
-# CFLAGS=-std=c99 -pedantic -Wall -Wextra -Wconversion -D_XOPEN_SOURCE -march=native -g
-LDFLAGS=-lm
+CFLAGS=-std=c99 -pedantic -Wall -Wextra -Wconversion -D_XOPEN_SOURCE -O2
+# CFLAGS=-std=c99 -pedantic -Wall -Wextra -Wconversion -D_XOPEN_SOURCE -O0 -g
+LDFLAGS=
 TARGET = ./bin/8xasm
 
 .PHONY: all
 all: $(TARGET)
 
 
-TARGET_OBJS = RIPTIDE_Assembler.o
+TARGET_OBJS = RIPTIDE_Assembler.o label_hash.o range_sort.o
+HEADERS = RIPTIDE_Assembler.h label_hash.h range_sort.h
 
 $(TARGET): $(TARGET_OBJS)
 	mkdir -p $(dir $@)
 	$(CC) $(TARGET_OBJS) $(CFLAGS) $(LDFLAGS) -o $@
 
-%.o: %.c
+%.o: %.c $(HEADERS)
 	$(CC) -c $(CFLAGS) $< -o $@
 
 .PHONY: clean

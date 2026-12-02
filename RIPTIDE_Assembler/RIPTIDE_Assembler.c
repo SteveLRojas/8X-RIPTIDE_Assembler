@@ -1,3 +1,4 @@
+/*
 //                     /\         /\__
 //                   // \       (  0 )_____/\            __
 //                  // \ \     (vv          o|          /^v\
@@ -21,6 +22,7 @@
 //                                            <<<------/
 //                                             \<
 //                                              \
+*/
 //**************************************************
 //* RIPTIDE_Assembler.c             SOURCE FILE    *
 //* Copyright (C) 2019 Esteban Looser-Rojas.       *
@@ -28,12 +30,71 @@
 //* 8X-RIPTIDE, RIPTIDE-II, and RIPTIDE-III CPUs.  *
 //**************************************************
 
+#include <ctype.h>
 #include "RIPTIDE_Assembler.h"
 #include "range_sort.h"
 #include "label_hash.h"
 
+enum
+{
+	MN_MOVE, MN_ADD, MN_AND, MN_XOR, MN_XEC, MN_NZT, MN_XMIT, MN_JMP, MN_CALL, MN_RET, MN_NOP, MN_ORG, N_MNEMONICS
+};
+static const char* const mnemonics[N_MNEMONICS] = {"MOVE", "ADD", "AND", "XOR", "XEC", "NZT", "XMIT", "JMP", "CALL", "RET", "NOP", "ORG"};
+static const char include_string[] = "INCLUDE";
+static const char macro_string[] = "MACRO";
+static const char endmacro_string[] = "ENDMACRO";
+static const char equ_string[] = "EQU";
+static const char high_string[] = "`HIGH";
+static const char low_string[] = "`LOW";
+static const char debug_string[] = "-DEBUG";
+static const char asm_string[] = "-ASM";
+static const char bin_string[] = "-BIN";
+static const char coe_string[] = "-COE";
+static const char mif_string[] = "-MIF";
+
+char* name_table[N_NAMES];
+uint8_t debug_enable;
+
+static void load_file(const char* file_name, linked_line* head);
+static void include_merge(linked_line* prev_node, linked_line* include_node, linked_line* new_head);
+static void m_alu(linked_source* current_source, linked_instruction* current_instruction, uint8_t opcode);
+static void m_nop(linked_instruction* current_instruction);
+static void m_xec(linked_source* current_source, linked_instruction* current_instruction);
+static void m_nzt(linked_source* current_source, linked_instruction* current_instruction);
+static void m_xmit(linked_source* current_source, linked_instruction* current_instruction);
+static void m_jmp(linked_source* current_source, linked_instruction* current_instruction);
+static void m_call(linked_source* current_source, linked_instruction* current_instruction);
+static void m_ret(linked_instruction* current_instruction);
+static uint8_t regliv_machine_val(const char* operand, unsigned long line_num, uint8_t name_index);
+static void remove_spaces(char* s);
+static int split_operands(char* operands, char** first, char** second, char** third);
+static unsigned long label_or_immediate_value(const char* candidate, unsigned long line_num, uint8_t name_index);
+static void free_node(linked_line* current_node);
+static void free_macro(linked_macro* current_macro);
+static void free_source_segment(linked_source_segment* current_source_segment);
+static void free_source(linked_source* current_source);
+static void free_binary_segment(linked_binary_segment* current_binary_segment);
+static void free_instruction(linked_instruction* current_instruction);
+static unsigned long get_binary_segment_end(linked_binary_segment* current_binary_segment);
+static unsigned long get_binary_size(linked_binary_segment* binary_segment_head);
+static void fill_buf(linked_binary_segment* binary_segment_head, uint8_t* buffer);
+static int str_comp_word(const char* str1, const char* str2);
+static int str_equal_nocase(const char* str1, const char* str2);
+static const char* str_or_empty(const char* s);
+static void find_and_replace(linked_line* current_node, const char* s_replace, char* s_new);
+static int str_find_word(const char* where, const char* what, unsigned int* start, unsigned int* end);
+static void str_replace(char** where, const char* s_new, unsigned int word_start, unsigned int word_end);
+static unsigned int str_size(const char* s_input);
+static char* replace_file_extension(const char* new_ext, const char* out_name);
+static void write_mif(const char* out_name, const uint8_t* out_data, unsigned long prg_size);
+static void write_coe(const char* out_name, const uint8_t* out_data, unsigned long prg_size);
+
 int main(int argc, char** argv)
 {
+	unsigned int asm_index = 0;
+	unsigned int bin_index = 0;
+	unsigned int coe_index = 0;
+	unsigned int mif_index = 0;
 	linked_line* head = (linked_line*)malloc(sizeof(linked_line));
 	linked_line* current_node = head;
     linked_macro* macro_head = (linked_macro*)malloc(sizeof(linked_macro));
@@ -44,12 +105,12 @@ int main(int argc, char** argv)
 	linked_source_segment* current_source_segment = source_segment_head;
 	linked_source* current_source = NULL;
 	linked_instruction* current_instruction = NULL;
-	
-	for(unsigned int d = 0; d < 256; ++d)
+
+	for(unsigned int d = 0; d < N_NAMES; ++d)
 	{
 		name_table[d] = NULL;
 	}
-	
+
 	//initialize linked lists
 	head->n_line = 0xffffffff;
 	head->s_label = NULL;
@@ -65,14 +126,13 @@ int main(int argc, char** argv)
 	binary_segment_head->end_address = 0xffffffff;
 	binary_segment_head->instruction_head = NULL;
 	binary_segment_head->next = NULL;
-	
+
 	source_segment_head->offset = 0xffffffff;
 	source_segment_head->source_head = NULL;
 	source_segment_head->next = NULL;
-	
+
 	//Parse program arguments
 	unsigned int arg = 1;
-	char flag[5];
 	if(argc == 1)
 	{
 		printf("Usage: -ASM <source file> -BIN <output binary> -COE <output coe file> -MIF <output mif file> -DEBUG\n");
@@ -84,34 +144,31 @@ int main(int argc, char** argv)
 	{
 		if(argv[arg][0] == '-')
 		{
-			for(unsigned int d = 0; d < 4; ++d)
-			{
-				flag[d] = argv[arg][d];
-				if(flag[d] == 0x00)
-					break;
-				if((flag[d] > 0x60) & (flag[d] < 0x7b))
-					flag[d] = flag[d] - 0x20;
-			}
-			flag[4] = 0x00;
-			if(str_comp_partial(asm_string, flag))
+			const char* flag = argv[arg];
+			if(str_equal_nocase(flag, asm_string))
 			{
 				asm_index = ++arg;
 			}
-			else if(str_comp_partial(bin_string, flag))
+			else if(str_equal_nocase(flag, bin_string))
 			{
 				bin_index = ++arg;
 			}
-			else if(str_comp_partial(coe_string, flag))
+			else if(str_equal_nocase(flag, coe_string))
 			{
 				coe_index = ++arg;
 			}
-			else if(str_comp_partial(mif_string, flag))
+			else if(str_equal_nocase(flag, mif_string))
 			{
 				mif_index = ++arg;
 			}
-			else if(str_comp_partial(debug_string, flag))
+			else if(str_equal_nocase(flag, debug_string))
 			{
 				debug_enable = 0xFF;
+			}
+			else
+			{
+				printf("Unknown option: %s\n", flag);
+				exit(1);
 			}
 			++arg;
 		}
@@ -138,13 +195,14 @@ int main(int argc, char** argv)
 
 	//Load source file
 	load_file(argv[asm_index], head);
-	
+
 	//Replace includes with source
 	linked_line* new_head = (linked_line*)malloc(sizeof(linked_line));
 	linked_line* prev_node = NULL;
 	new_head->n_line = 0xffffffff;
 	new_head->s_label = NULL;
 	new_head->s_line = NULL;
+	new_head->next = NULL;
 	while(1)
 	{
 		prev_node = current_node;
@@ -153,46 +211,18 @@ int main(int argc, char** argv)
 			break;
 		if(current_node->s_label == NULL)
 			continue;
-		if (str_comp_partial(current_node->s_label, include_string))
+		if(!strcmp(current_node->s_label, include_string))
 		{
-			char* line = current_node->s_line;
-	
-			unsigned int start = 0;
-			unsigned int end = 0;
-			for(unsigned int i = 0; line[i]; i++)
-			{
-				if (line[i] == '"')
-				{
-					start = i+1;
-					break;
-				}
-			}
-			for(unsigned int i = start; line[i]; i++)
-			{
-				if (line[i] == '"')
-				{
-					end = i-1;
-					break;
-				}
-			}
-			
-			// Didn't find two quotes
-			if (end == 0)
+			char* start = strchr(current_node->s_line, '"');
+			char* end = start ? strchr(start + 1, '"') : NULL;
+			if((end == NULL) || (end == start + 1))
 			{
 				fprintf(stderr, "Syntax error in Include statement in file %s at line: %lu\n", name_table[current_node->name_index], current_node->n_line);
 				exit(1);
 			}
-			
-			unsigned int buf_i = 0;
-			for(unsigned int i = start; i <= end; i++)
-			{
-				include_name_buf[buf_i] = line[i];
-				++buf_i;
-			}
-			include_name_buf[buf_i]='\0';
-
-			load_file(include_name_buf, new_head);
-			include_merge(head, current_node, new_head);
+			*end = 0x00;
+			load_file(start + 1, new_head);
+			include_merge(prev_node, current_node, new_head);
 			free(current_node->s_label);
 			free(current_node->s_line);
 			free(current_node);
@@ -209,8 +239,13 @@ int main(int argc, char** argv)
 		current_node = current_node->next;
 		if(current_node == NULL)
 			break;
-		if(str_comp_partial(current_node->s_line, equ_string))
+		if(str_comp_word(current_node->s_line, equ_string))
 		{
+			if(current_node->s_label == NULL)
+			{
+				printf("EQU without a name in line %lu in file %s\n", current_node->n_line, name_table[current_node->name_index]);
+				exit(1);
+			}
 			find_and_replace(current_node->next, current_node->s_label, current_node->s_line + 3);	//s_new may have trailing and leading spaces
 			prev_node->next = current_node->next;
 			free(current_node->s_label);
@@ -219,7 +254,7 @@ int main(int argc, char** argv)
 			current_node = prev_node;
 		}
 	}
-	
+
     //build list of macros
 	linked_line* prev_macro_line = NULL;
 	linked_line* current_macro_line = NULL;
@@ -230,7 +265,7 @@ int main(int argc, char** argv)
 		current_node = current_node->next;
 		if(current_node == NULL)
 			break;
-		if(current_node->s_label && str_comp_partial(current_node->s_label, macro_string))	//found start of a macro
+		if(current_node->s_label && !strcmp(current_node->s_label, macro_string))	//found start of a macro
 		{
 			//create new macro node
 			current_macro->next = (linked_macro*)malloc(sizeof(linked_macro));
@@ -289,7 +324,7 @@ int main(int argc, char** argv)
 					printf("Could not find end of macro at line %lu in file %s\n", current_macro->n_line, name_table[current_macro->name_index]);
 					exit(1);
 				}
-				if(current_macro_line->s_label && str_comp_partial(current_macro_line->s_label, endmacro_string))	//found end of macro
+				if(current_macro_line->s_label && !strcmp(current_macro_line->s_label, endmacro_string))	//found end of macro
 				{
 					//terminate macro line list and detach from main list
 					prev_node->next = current_macro_line->next;
@@ -321,7 +356,7 @@ int main(int argc, char** argv)
 			printf("%lu ", current_macro->n_line);
 			printf("MACRO ");
 			printf("    %s ", current_macro->macro_name);
-			printf("%s\n", current_macro->formal_parameters);
+			printf("%s\n", str_or_empty(current_macro->formal_parameters));
 			current_node = current_macro->line_head;
 			while(1)
 			{
@@ -360,7 +395,8 @@ int main(int argc, char** argv)
 			char* s_line = current_node->s_line;	//we can modify this only if it is a macro instance
 			if(str_comp_word(s_line, macro_name))
 			{
-				printf("Found instance of macro %s in line %lu of file %s\n", macro_name, current_node->n_line, name_table[current_node->name_index]);
+				if(debug_enable)
+					printf("Found instance of macro %s in line %lu of file %s\n", macro_name, current_node->n_line, name_table[current_node->name_index]);
 				//create copy of macro code
 				macro_copy_line_head = (linked_line*)malloc(sizeof(linked_line));
 				current_macro_copy_line = macro_copy_line_head;
@@ -385,7 +421,7 @@ int main(int argc, char** argv)
 					current_macro_copy_line->n_line = current_macro_line->n_line;
 					current_macro_copy_line->name_index = current_macro_line->name_index;
 					current_macro_copy_line->mnemonic_index = current_macro_line->mnemonic_index;
-					current_macro_copy_line->mnemonic_end = current_macro_line->mnemonic_index;
+					current_macro_copy_line->mnemonic_end = current_macro_line->mnemonic_end;
 					current_macro_copy_line->next = NULL;
 				}
 				//find and replace formal parameters
@@ -467,7 +503,7 @@ int main(int argc, char** argv)
 	//free macros
 	current_macro = macro_head;
 	free_macro(current_macro);
-		
+
 	//print lines
 	if(debug_enable)
 	{
@@ -492,25 +528,24 @@ int main(int argc, char** argv)
 		if(current_node == NULL)
 			break;
 		//get mnemonic index
-		for(unsigned int d = 0; d <= N_MNEMONICS; ++d)
+		unsigned int d;
+		for(d = 0; d < N_MNEMONICS; ++d)
 		{
-			if(d == N_MNEMONICS)
+			size_t mnemonic_length = strlen(mnemonics[d]);
+			if(strncmp(current_node->s_line, mnemonics[d], mnemonic_length))
+				continue;
+			char next = current_node->s_line[mnemonic_length];
+			if(!isalnum((unsigned char)next) && (next != '_'))
 			{
-				printf("Invalid mnemonic or key word: %s in line: %lu in file: %s\n", current_node->s_line, current_node->n_line, name_table[current_node->name_index]);
-				exit(1);
+				current_node->mnemonic_index = d;
+				current_node->mnemonic_end = (unsigned int)mnemonic_length;
+				break;
 			}
-			for(unsigned int i = 0; d < N_MNEMONICS; ++i)
-			{
-				if(mnemonics[d][i] == 0x00)
-				{
-					current_node->mnemonic_index = d;
-					current_node->mnemonic_end = i;
-					d = 0x7FFF;	//break out of both loops
-					break;
-				}
-				if(current_node->s_line[i] != mnemonics[d][i])
-					break;
-			}
+		}
+		if(d == N_MNEMONICS)
+		{
+			printf("Invalid mnemonic or key word: %s in line: %lu in file: %s\n", current_node->s_line, current_node->n_line, name_table[current_node->name_index]);
+			exit(1);
 		}
 	}
 
@@ -523,15 +558,16 @@ int main(int argc, char** argv)
 		if(current_node == NULL)
 			break;
 		//find the start of the segment
-		if(current_node->mnemonic_index != 11)
+		if(current_node->mnemonic_index != MN_ORG)
 		{
 			printf("Code before ORG in line %lu in file %s\n", current_node->n_line, name_table[current_node->name_index]);
 			exit(1);
 		}
-		if(!(current_node->next))
+		if((current_node->next == NULL) || (current_node->next->mnemonic_index == MN_ORG))	//empty segment
+		{
+			current_node = current_node->next;
 			continue;
-		if(current_node->next->mnemonic_index == 11)	//empty segment
-			continue;
+		}
 		//create new segment
 		current_source_segment->next = (linked_source_segment*)malloc(sizeof(linked_source_segment));
 		current_source_segment = current_source_segment->next;
@@ -579,7 +615,7 @@ int main(int argc, char** argv)
 			current_node = current_node->next;
 			if(current_node == NULL)
 				break;
-			if(current_node->mnemonic_index == 11)	//org marks start of next segment and end of current segment
+			if(current_node->mnemonic_index == MN_ORG)	//org marks start of next segment and end of current segment
 				break;
 			current_source->next = (linked_source*)malloc(sizeof(linked_source));
 			current_source = current_source->next;
@@ -603,6 +639,12 @@ int main(int argc, char** argv)
 	//free memory
 	current_node = head;
 	free_node(current_node);
+
+	if(source_segment_head->next == NULL)
+	{
+		printf("No code found after ORG statements\n");
+		exit(1);
+	}
 
 	//build label map
 	build_label_map(source_segment_head, num_labels);
@@ -639,46 +681,46 @@ int main(int argc, char** argv)
 				printf("%s\n", current_source->s_label);
 			switch(current_source->mnemonic_index)
 			{
-				case 0:	//MOVE
-					m_move(current_source, current_instruction, source_segment_head);
+				case MN_MOVE:
+					m_alu(current_source, current_instruction, 0x00);
 					break;
-				case 1:	//ADD
-					m_add(current_source, current_instruction, source_segment_head);
+				case MN_ADD:
+					m_alu(current_source, current_instruction, 0x20);
 					break;
-				case 2:	//AND
-					m_and(current_source, current_instruction, source_segment_head);
+				case MN_AND:
+					m_alu(current_source, current_instruction, 0x40);
 					break;
-				case 3:	//XOR
-					m_xor(current_source, current_instruction, source_segment_head);
+				case MN_XOR:
+					m_alu(current_source, current_instruction, 0x60);
 					break;
-				case 4:	//XEC
-					m_xec(current_source, current_instruction, source_segment_head);
+				case MN_XEC:
+					m_xec(current_source, current_instruction);
 					break;
-				case 5:	//NZT
-					m_nzt(current_source, current_instruction, source_segment_head);
+				case MN_NZT:
+					m_nzt(current_source, current_instruction);
 					break;
-				case 6:	//XMIT
-					m_xmit(current_source, current_instruction, source_segment_head);
+				case MN_XMIT:
+					m_xmit(current_source, current_instruction);
 					break;
-				case 7:	//JMP
-					m_jmp(current_source, current_instruction, source_segment_head);
+				case MN_JMP:
+					m_jmp(current_source, current_instruction);
 					break;
-				case 8:	//CALL
-					m_call(current_source, current_instruction, source_segment_head);
+				case MN_CALL:
+					m_call(current_source, current_instruction);
 					break;
-				case 9:	//RET
-					m_ret(current_source, current_instruction, source_segment_head);
+				case MN_RET:
+					m_ret(current_instruction);
 					break;
-				case 10:	//NOP
-					m_nop(current_source, current_instruction, source_segment_head);
+				case MN_NOP:
+					m_nop(current_instruction);
 					break;
 				default:
-					p_error(current_source, current_instruction, source_segment_head);
-					break;
+					printf("invalid mnemonic index in at line %lu in file %s\n", current_source->n_line, name_table[current_source->name_index]);
+					exit(1);
 			}//end case
 		}//end for
 	}//end while
-	
+
 	//free source segments
 	current_source_segment = source_segment_head;
 	free_source_segment(current_source_segment);
@@ -700,7 +742,7 @@ int main(int argc, char** argv)
 	}
 
 	//free name table
-	for(unsigned int d = 0; d < 256; ++d)
+	for(unsigned int d = 0; d < N_NAMES; ++d)
 	{
 		if(name_table[d] == NULL)
 			break;
@@ -725,7 +767,7 @@ int main(int argc, char** argv)
 
 	fill_buf(binary_segment_head, output_arr);
 	free_binary_segment(binary_segment_head);
-	
+
 	if(bin_index)
 	{
 		unsigned long written = 0;
@@ -748,7 +790,7 @@ int main(int argc, char** argv)
 	return 0;
 }
 
-void load_file(char* file_name, linked_line* head)
+static void load_file(const char* file_name, linked_line* head)
 {
 	linked_line* current_node = head;
 	unsigned int line_start = 0;
@@ -758,12 +800,17 @@ void load_file(char* file_name, linked_line* head)
 	char* floating_label = (char*)malloc(sizeof(int) * 128);
 	unsigned int floating_label_size = 0;
 	char* current_line = (char*)malloc(sizeof(char) * 256);
-	uint8_t name_index = 0;
-	
-	while(name_table[name_index])
+	unsigned int table_index = 0;
+	while((table_index < N_NAMES) && name_table[table_index])
 	{
-		++name_index;
+		++table_index;
 	}
+	if(table_index == N_NAMES)
+	{
+		printf("Too many source files, cannot load: %s\n", file_name);
+		exit(1);
+	}
+	uint8_t name_index = (uint8_t)table_index;
 	name_table[name_index] = (char*)malloc(str_size(file_name));
 	strcpy(name_table[name_index], file_name);
 
@@ -782,7 +829,7 @@ void load_file(char* file_name, linked_line* head)
 			if(current_line[i] == 0x00)
 				break;
 			if((current_line[i] > 0x60) & (current_line[i] < 0x7b))
-				current_line[i] = current_line[i] - 0x20;
+				current_line[i] = (char)(current_line[i] - 0x20);
 		}
 		if(current_line[0] != ';')
 		{
@@ -936,72 +983,67 @@ void load_file(char* file_name, linked_line* head)
 	fclose(fp_in);
 }
 
-void include_merge(linked_line* prev_node, linked_line* include_node, linked_line* new_head)
+//Replaces include_node (which follows prev_node) with the lines loaded into new_head
+static void include_merge(linked_line* prev_node, linked_line* include_node, linked_line* new_head)
 {
-	linked_line* current_node = new_head;
-	prev_node->next = new_head->next;
-	while(1)
+	linked_line* tail = new_head;
+	while(tail->next)
 	{
-		if(current_node->next == NULL)
-		{
-			current_node->next = include_node->next;
-			break;
-		}
-		current_node = current_node->next;
+		tail = tail->next;
 	}
+	tail->next = include_node->next;
+	prev_node->next = new_head->next;
+	new_head->next = NULL;
 }
 
-void m_move(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+//Encodes MOVE, ADD, AND, and XOR, which only differ in the opcode (bits 15:13)
+static void m_alu(linked_source* current_source, linked_instruction* current_instruction, uint8_t opcode)
 {
-	remove_spaces(current_source->s_operands);
+	static const char* const alu_names[4] = {"MOVE", "ADD", "AND", "XOR"};
+	const char* name = alu_names[(opcode >> 5) & 3];
 	char* first = NULL;
 	char* second = NULL;
 	char* third = NULL;
-	unsigned long source;
-	unsigned long dest;
+	uint8_t source;
+	uint8_t dest;
 	unsigned long rotate;
 
+	remove_spaces(current_source->s_operands);
 	int n_operands = split_operands(current_source->s_operands, &first, &second, &third);
 
 	if (n_operands < 2 || n_operands > 3)
 	{
-		fprintf(stderr, "Invalid number of operands in MOV instruction at line: %lu in file %s\n", current_source->n_line, name_table[current_source->name_index]);
+		fprintf(stderr, "Invalid number of operands in %s instruction at line: %lu in file %s\n", name, current_source->n_line, name_table[current_source->name_index]);
 		exit(1);
 	}
 	if(n_operands == 2)	//register to register or register to IV bus address
 	{
-		unsigned int len_first = (unsigned int)strlen(first);
-		
+		size_t len_first = strlen(first);
+
 		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
 		dest = regliv_machine_val(second, current_source->n_line, current_source->name_index);
 		rotate = 0;
-		
-		if (first[len_first - 1] == ')') 	// Rotate specified
+
+		if ((len_first >= 2) && (first[len_first - 1] == ')')) 	// Rotate specified
 		{
-			rotate = strtol(first + len_first - 2, NULL, 10) & 7;
-		}	
+			rotate = (unsigned long)strtol(first + len_first - 2, NULL, 10) & 7;
+		}
 	}
 	else	//register to IV bus, IV bus to register, or IV bus to IV bus
 	{
 		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
 		dest = regliv_machine_val(third, current_source->n_line, current_source->name_index);
-		rotate = strtol(second, NULL, 10) & 7;
+		rotate = (unsigned long)strtol(second, NULL, 10) & 7;
 	}
-	
-	current_instruction->instruction_high = source & 0x1F;
-	current_instruction->instruction_low = (rotate << 5) | (dest & 0x1F);
+
+	current_instruction->instruction_high = (uint8_t)(opcode | source);
+	current_instruction->instruction_low = (uint8_t)((rotate << 5) | dest);
 	//debug output
 	if(debug_enable)
-	{
-		printf("%lX\t%X %X\tMOVE\t%s %s ", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second);
-		if(third)
-			printf("%s\n", third);
-		else
-			printf("\n");
-	}
+		printf("%lX\t%X %X\t%s\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, name, first, second, str_or_empty(third));
 }
 
-void m_nop(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+static void m_nop(linked_instruction* current_instruction)
 {
 	current_instruction->instruction_high = 0x00;
 	current_instruction->instruction_low = 0x00;
@@ -1010,155 +1052,23 @@ void m_nop(linked_source* current_source, linked_instruction* current_instructio
 		printf("%lX\t%X %X\tNOP\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low);
 }
 
-void m_add(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
-{
-	remove_spaces(current_source->s_operands);
-	char* first = NULL;
-	char* second = NULL;
-	char* third = NULL;
-	unsigned long source;
-	unsigned long dest;
-	unsigned long rotate;
-
-	int n_operands = split_operands(current_source->s_operands, &first, &second, &third);
-
-	if (n_operands < 2 || n_operands > 3)
-	{
-		fprintf(stderr, "Invalid number of operands in ADD instruction at line: %lu in file %s\n", current_source->n_line, name_table[current_source->name_index]);
-		exit(1);
-	}
-	if(n_operands == 2)	//register to register or register to IV bus address
-	{
-		unsigned int len_first = (unsigned int)strlen(first);
-	
-		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-		dest = regliv_machine_val(second, current_source->n_line, current_source->name_index);
-		rotate = 0;
-		
-		if (first[len_first - 1] == ')') 	// Rotate specified
-		{
-			rotate = (unsigned long)strtol(first + len_first - 2, NULL, 10) & 7;
-		}	
-	}
-	else	//register to IV bus, IV bus to register, or IV bus to IV bus
-	{
-		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-		dest = regliv_machine_val(third, current_source->n_line, current_source->name_index);
-		rotate = strtol(second, NULL, 10) & 7;
-	}
-	
-	current_instruction->instruction_high = (source & 0x1F) | 0x20;
-	current_instruction->instruction_low = (rotate << 5) | (dest & 0x1F);
-	//debug output
-	if(debug_enable)
-		printf("%lX\t%X %X\tADD\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second, third);
-}
-
-void m_and(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
-{
-	remove_spaces(current_source->s_operands);
-	char* first = NULL;
-	char* second = NULL;
-	char* third = NULL;
-	unsigned long source;
-	unsigned long dest;
-	unsigned long rotate;
-
-	int n_operands = split_operands(current_source->s_operands, &first, &second, &third);
-
-	if (n_operands < 2 || n_operands > 3)
-	{
-		fprintf(stderr, "Invalid number of operands in AND instruction at line: %lu in file %s\n", current_source->n_line, name_table[current_source->name_index]);
-		exit(1);
-	}
-	if(n_operands == 2)	//register to register or register to IV bus address
-	{
-		unsigned int len_first = (unsigned int)strlen(first);
-	
-		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-		dest = regliv_machine_val(second, current_source->n_line, current_source->name_index);
-		rotate = 0;
-		
-		if (first[len_first - 1] == ')') 	// Rotate specified
-		{
-			rotate = (unsigned long)strtol(first + len_first - 2, NULL, 10) & 7;
-		}	
-	}
-	else	//register to IV bus, IV bus to register, or IV bus to IV bus
-	{
-		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-		dest = regliv_machine_val(third, current_source->n_line, current_source->name_index);
-		rotate = strtol(second, NULL, 10) & 7;
-	}
-	
-	current_instruction->instruction_high = (source & 0x1F) | 0x40;
-	current_instruction->instruction_low = (rotate << 5) | (dest & 0x1F);
-	//debug output
-	if(debug_enable)
-		printf("%lX\t%X %X\tAND\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second, third);
-}
-
-void m_xor(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
-{
-	remove_spaces(current_source->s_operands);
-	char* first = NULL;
-	char* second = NULL;
-	char* third = NULL;
-	unsigned long source;
-	unsigned long dest;
-	unsigned long rotate;
-
-	int n_operands = split_operands(current_source->s_operands, &first, &second, &third);
-
-	if (n_operands < 2 || n_operands > 3)
-	{
-		fprintf(stderr, "Invalid number of operands in XOR instruction at line: %lu in file %s\n", current_source->n_line, name_table[current_source->name_index]);
-		exit(1);
-	}
-	if(n_operands == 2)	//register to register or register to IV bus address
-	{
-		unsigned int len_first = (unsigned int)strlen(first);
-	
-		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-		dest = regliv_machine_val(second, current_source->n_line, current_source->name_index);
-		rotate = 0;
-		
-		if (first[len_first - 1] == ')') 	// Rotate specified
-		{
-			rotate = (unsigned long)strtol(first + len_first - 2, NULL, 10) & 7;
-		}	
-	}
-	else	//register to IV bus, IV bus to register, or IV bus to IV bus
-	{
-		source = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-		dest = regliv_machine_val(third, current_source->n_line, current_source->name_index);
-		rotate = strtol(second, NULL, 10) & 7;
-	}
-	
-	current_instruction->instruction_high = (source & 0x1F) | 0x60;
-	current_instruction->instruction_low = (rotate << 5) | (dest & 0x1F);
-	//debug output
-	if(debug_enable)
-		printf("%lX\t%X %X\tXOR\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second, third);
-}
-
-void m_xec(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+static void m_xec(linked_source* current_source, linked_instruction* current_instruction)
 {
 	char* operands = current_source->s_operands;
 	unsigned int operands_len = (unsigned int)strlen(operands);
 	char* insides = NULL;
 	char* size = NULL;
-	unsigned int offset = 0;
+	unsigned long offset = 0;
 	unsigned long literal_val;
-	unsigned int l_field;
-	unsigned int reg_value;
+	unsigned long l_field;
+	uint8_t reg_value;
 
 	remove_spaces(operands);
-	for(int i = 0; i < operands_len; i++){
+	for(unsigned int i = 0; i < operands_len; i++){
 		if (operands[i] == '(')
 		{
 			operands[i] = '\0';
-			for(int j = i + 1; j < operands_len; j++){
+			for(unsigned int j = i + 1; j < operands_len; j++){
 				if (operands[j] == ')') { 
 					operands[j] = '\0';
 					insides = operands + i + 1;
@@ -1184,9 +1094,9 @@ void m_xec(linked_source* current_source, linked_instruction* current_instructio
 			exit(1);
 		}
 		size = size + 1;
-		offset = atoi(size) - 1;
+		offset = (unsigned long)atoi(size) - 1;
 	}
-	
+
 	char* first = strtok(insides, ",");
 	if (!first) 
 	{
@@ -1195,13 +1105,13 @@ void m_xec(linked_source* current_source, linked_instruction* current_instructio
 	}
 	char* second = strtok(NULL, ",");
 
-	literal_val = label_or_immediate_value(operands, source_segment_head, current_source->n_line, current_source->name_index);
+	literal_val = label_or_immediate_value(operands, current_source->n_line, current_source->name_index);
 	reg_value = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-	current_instruction->instruction_high = 0x80 | reg_value;	
+	current_instruction->instruction_high = (uint8_t)(0x80 | reg_value);
 	if(second)	//uses IV as source
 	{
-		l_field = atoi(second);
-		current_instruction->instruction_low = ((uint8_t)l_field << 5) | ((uint8_t)literal_val & 0x1F);
+		l_field = (unsigned long)atoi(second);
+		current_instruction->instruction_low = (uint8_t)((l_field << 5) | (literal_val & 0x1F));
 		if(((current_instruction->address >> 6) != (literal_val >> 5)) || ((literal_val >> 5) != ((literal_val + offset) >> 5)))
 			printf("Warning: XEC instruction at line %lu in file %s cannot jump over 32 word boundary!\n", current_source->n_line, name_table[current_source->name_index]);
 	}
@@ -1213,17 +1123,17 @@ void m_xec(linked_source* current_source, linked_instruction* current_instructio
 	}
 	//debug output
 	if(debug_enable)
-		printf("%lX\t%X %X\tXEC\t%s %s %s [%u]\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, operands, first, second, offset + 1);
+		printf("%lX\t%X %X\tXEC\t%s %s %s [%lu]\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, operands, first, str_or_empty(second), offset + 1);
 }
 
-void m_nzt(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+static void m_nzt(linked_source* current_source, linked_instruction* current_instruction)
 {
 	char* operands = current_source->s_operands;
 	char* first = NULL;
 	char* second = NULL;
 	char* third = NULL;
-	unsigned int reg_value;
-	unsigned int l_field;
+	uint8_t reg_value;
+	unsigned long l_field;
 	unsigned long label_address;
 
 	remove_spaces(operands);
@@ -1234,36 +1144,36 @@ void m_nzt(linked_source* current_source, linked_instruction* current_instructio
 		exit(1);
 	}
 	reg_value = regliv_machine_val(first, current_source->n_line, current_source->name_index);
-	current_instruction->instruction_high = 0xA0 | reg_value;
+	current_instruction->instruction_high = (uint8_t)(0xA0 | reg_value);
 	if(n_operands < 3)	//operand is a register
 	{
-		label_address = label_or_immediate_value(second, source_segment_head, current_source->n_line, current_source->name_index);
+		label_address = label_or_immediate_value(second, current_source->n_line, current_source->name_index);
 		current_instruction->instruction_low = (uint8_t)(label_address & 0xFF);
 		if((current_instruction->address >> 9) != (label_address >> 8))
 			printf("Warning: NZT instruction at line %lu in file %s cannot jump over 256 word boundary!\n", current_source->n_line, name_table[current_source->name_index]);
 	}
 	else	//operand is the IV bus
 	{
-		label_address = label_or_immediate_value(third, source_segment_head, current_source->n_line, current_source->name_index);
-		l_field = atoi(second);
+		label_address = label_or_immediate_value(third, current_source->n_line, current_source->name_index);
+		l_field = (unsigned long)atoi(second);
 		current_instruction->instruction_low = (uint8_t)((l_field << 5) | (label_address & 0x1F));
 		if((current_instruction->address >> 6) != (label_address >> 5))
 			printf("Warning: NZT instruction at line %lu in file %s cannot jump over 32 word boundary!\n", current_source->n_line, name_table[current_source->name_index]);
 	}
 	//debug output
 	if(debug_enable)
-		printf("%lX\t%X %X\tNZT\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second, third);
+		printf("%lX\t%X %X\tNZT\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second, str_or_empty(third));
 }
 
-void m_xmit(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+static void m_xmit(linked_source* current_source, linked_instruction* current_instruction)
 {
 	char* operands = current_source->s_operands;
 	char* first = NULL;
 	char* second = NULL;
 	char* third = NULL;
-	unsigned int reg_value;
+	uint8_t reg_value;
 	unsigned long immediate_value;
-	unsigned int l_field;
+	unsigned long l_field;
 
 	remove_spaces(operands);
 	int n_operands = split_operands(current_source->s_operands, &first, &second, &third);
@@ -1273,30 +1183,30 @@ void m_xmit(linked_source* current_source, linked_instruction* current_instructi
 		exit(1);
 	}
 	reg_value = regliv_machine_val(second, current_source->n_line, current_source->name_index);
-	current_instruction->instruction_high = 0xc0 | reg_value;
-	immediate_value = label_or_immediate_value(first, source_segment_head, current_source->n_line, current_source->name_index);
+	current_instruction->instruction_high = (uint8_t)(0xC0 | reg_value);
+	immediate_value = label_or_immediate_value(first, current_source->n_line, current_source->name_index);
 	if(n_operands < 3)	//target is a register or IV bus address
 	{
-		current_instruction->instruction_low = immediate_value & 0xFF;
+		current_instruction->instruction_low = (uint8_t)(immediate_value & 0xFF);
 	}
 	else	//target is the IV bus
 	{
-		l_field = atoi(third);
-		current_instruction->instruction_low = (l_field << 5) | (immediate_value & 0x1F);
+		l_field = (unsigned long)atoi(third);
+		current_instruction->instruction_low = (uint8_t)((l_field << 5) | (immediate_value & 0x1F));
 	}
 	//debug output
 	if(debug_enable)
-		printf("%lX\t%X %X\tXMIT\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second, third);
+		printf("%lX\t%X %X\tXMIT\t%s %s %s\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, first, second, str_or_empty(third));
 }
 
-void m_jmp(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+static void m_jmp(linked_source* current_source, linked_instruction* current_instruction)
 {
 	char* operands = current_source->s_operands;
 	unsigned long immediate_value;
 	remove_spaces(operands);
-	immediate_value = label_or_immediate_value(operands, source_segment_head, current_source->n_line, current_source->name_index);
-	current_instruction->instruction_high = 0xE0 | ((immediate_value >> 8) & 0x1F);
-	current_instruction->instruction_low = immediate_value & 0xFF;
+	immediate_value = label_or_immediate_value(operands, current_source->n_line, current_source->name_index);
+	current_instruction->instruction_high = (uint8_t)(0xE0 | ((immediate_value >> 8) & 0x1F));
+	current_instruction->instruction_low = (uint8_t)(immediate_value & 0xFF);
 	if((current_instruction->address >> 14) != (immediate_value >> 13))
 			printf("Warning: JMP instruction at line %lu in file %s cannot jump over 8192 word boundary!\n", current_source->n_line, name_table[current_source->name_index]);
 	//debug output
@@ -1304,20 +1214,20 @@ void m_jmp(linked_source* current_source, linked_instruction* current_instructio
 		printf("%lX\t%X %X\tJMP\t%s (%lX)\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, operands, immediate_value);
 }
 
-void m_call(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+static void m_call(linked_source* current_source, linked_instruction* current_instruction)
 {
 	char* operands = current_source->s_operands;
 	unsigned long immediate_value;
 	remove_spaces(operands);
-	immediate_value = label_or_immediate_value(operands, source_segment_head, current_source->n_line, current_source->name_index);
+	immediate_value = label_or_immediate_value(operands, current_source->n_line, current_source->name_index);
 	current_instruction->instruction_high = 0xA7;
-	current_instruction->instruction_low = immediate_value & 0xFF;
+	current_instruction->instruction_low = (uint8_t)(immediate_value & 0xFF);
 	//debug output
 	if(debug_enable)
 		printf("%lX\t%X %X\tCALL\t%s (%lX)\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low, operands, immediate_value);
 }
 
-void m_ret(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+static void m_ret(linked_instruction* current_instruction)
 {
 	current_instruction->instruction_high = 0xAF;
 	current_instruction->instruction_low = 0x00;
@@ -1326,32 +1236,53 @@ void m_ret(linked_source* current_source, linked_instruction* current_instructio
 		printf("%lX\t%X %X\tRET\n", current_instruction->address >> 1, current_instruction->instruction_high, current_instruction->instruction_low);
 }
 
-void p_error(linked_source* current_source, linked_instruction* current_instruction, linked_source_segment* source_segment_head)
+//Returns the 5 bit S/D field value for a register (R0-R17 octal), LIV0-LIV7, or RIV0-RIV7.
+//The register number is octal and may be followed by a rotate specifier, e.g. R1(3).
+//Only checks that the operand can be encoded, not that the target CPU implements it.
+static uint8_t regliv_machine_val(const char* operand, unsigned long line_num, uint8_t name_index)
 {
-	printf("invalid mnemonic index in at line %lu in file %s\n", current_source->n_line, name_table[current_source->name_index]);
-	exit(1);
+	uint8_t base;
+	unsigned long max_number;
+	const char* digits;
+	if (!strncmp(operand, "LIV", 3))	//LIV
+	{
+		base = 0x10;
+		max_number = 7;
+		digits = operand + 3;
+	}
+	else if (!strncmp(operand, "RIV", 3))	//RIV
+	{
+		base = 0x18;
+		max_number = 7;
+		digits = operand + 3;
+	}
+	else if (operand[0] == 'R')	//Register
+	{
+		base = 0x00;
+		max_number = 017;
+		digits = operand + 1;
+	}
+	else
+	{
+		fprintf(stderr, "Invalid register [%s] at line: %lu in file %s\n", operand, line_num, name_table[name_index]);
+		exit(1);
+	}
+	unsigned long number = 0;
+	const char* d = digits;
+	while((*d >= '0') && (*d <= '7') && (number <= max_number))
+	{
+		number = (number << 3) | (unsigned long)(*d - '0');
+		++d;
+	}
+	if((d == digits) || ((*d != 0x00) && (*d != '(')) || (number > max_number))
+	{
+		fprintf(stderr, "Register [%s] at line: %lu in file %s cannot be encoded (valid: R0-R17 octal, LIV0-LIV7, RIV0-RIV7)\n", operand, line_num, name_table[name_index]);
+		exit(1);
+	}
+	return (uint8_t)(base | number);
 }
 
-unsigned long regliv_machine_val(char* operand, unsigned long line_num, uint8_t name_index)
-{
-	if ((operand[0] == 'L') && (operand[1] == 'I')) //LIV 
-	{
-		return (0x10 | (unsigned long)strtol(operand + 3, NULL, 8));
-	}
-	else if ((operand[0] == 'R') && (operand[1] == 'I'))	//RIV
-	{
-		return (0x18 | (unsigned long)strtol(operand + 3, NULL, 8));
-	}
-	else if (operand[0] == 'R') //Register 
-	{
-		return (unsigned long)strtol(operand + 1, NULL, 8);
-	}
-
-	fprintf(stderr, "Invalid register at line: %lu in file %s\n", line_num, name_table[name_index]);
-	exit(1);	
-}
-
-void remove_spaces(char* s)
+static void remove_spaces(char* s)
 {
     char* d = s;
     do
@@ -1367,7 +1298,7 @@ void remove_spaces(char* s)
     } while ((*s++ = *d++));
 }
 
-int split_operands(char* operands, char** first, char** second, char** third)
+static int split_operands(char* operands, char** first, char** second, char** third)
 {
 	char delim[2];
 	delim[0] = ',';
@@ -1389,19 +1320,16 @@ int split_operands(char* operands, char** first, char** second, char** third)
 }
 
 //Returns the value of the label address or the parsed immediate
-unsigned long label_or_immediate_value(char* candidate, linked_source_segment* source_segment_head, unsigned long line_num, uint8_t name_index)
+static unsigned long label_or_immediate_value(const char* candidate, unsigned long line_num, uint8_t name_index)
 {
-	//is label or has keyword?
-	if((candidate[0] >= 0x41 && candidate[0] <= 0x5a) || (candidate[0] == '`'))
-	{
-		if(str_comp_partial(candidate, high_string))
-			return label_or_immediate_value(candidate + 5, source_segment_head, line_num, name_index) >> 8;
-		else if(str_comp_partial(candidate, low_string))
-			return label_or_immediate_value(candidate + 4, source_segment_head, line_num, name_index) & 0xFF;
-		else
-			//return get_label_address(source_segment_head, candidate, line_num, name_index);
-			return get_label_value(candidate, line_num, name_index);
-	}
+	//has keyword?
+	if(!strncmp(candidate, high_string, sizeof(high_string) - 1))
+		return label_or_immediate_value(candidate + sizeof(high_string) - 1, line_num, name_index) >> 8;
+	if(!strncmp(candidate, low_string, sizeof(low_string) - 1))
+		return label_or_immediate_value(candidate + sizeof(low_string) - 1, line_num, name_index) & 0xFF;
+	//is label?
+	if(candidate[0] >= 0x41 && candidate[0] <= 0x5a)
+		return get_label_value(candidate, line_num, name_index);
 	//is octal
 	if(candidate[0] == '@')
 	{
@@ -1440,7 +1368,7 @@ unsigned long label_or_immediate_value(char* candidate, linked_source_segment* s
 		}
 		else
 		{
-			return candidate[1];
+			return (unsigned char)candidate[1];
 		}
 	}
 	//is decimal
@@ -1456,7 +1384,7 @@ unsigned long label_or_immediate_value(char* candidate, linked_source_segment* s
 	}
 }
 
-inline void free_node(linked_line* current_node)
+static void free_node(linked_line* current_node)
 {
 	linked_line* next_node = NULL;
 	while(1)
@@ -1473,7 +1401,7 @@ inline void free_node(linked_line* current_node)
 	}
 }
 
-inline void free_macro(linked_macro* current_macro)
+static void free_macro(linked_macro* current_macro)
 {
 	linked_macro* next_macro = NULL;
 	while(1)
@@ -1488,7 +1416,7 @@ inline void free_macro(linked_macro* current_macro)
 	}
 }
 
-inline void free_source_segment(linked_source_segment* current_source_segment)
+static void free_source_segment(linked_source_segment* current_source_segment)
 {
 	linked_source_segment* next_source_segment = NULL;
 	while(1)
@@ -1503,7 +1431,7 @@ inline void free_source_segment(linked_source_segment* current_source_segment)
 	}
 }
 
-inline void free_source(linked_source* current_source)
+static void free_source(linked_source* current_source)
 {
 	linked_source* next_source = NULL;
 	while(1)
@@ -1520,7 +1448,7 @@ inline void free_source(linked_source* current_source)
 	}
 }
 
-inline void free_binary_segment(linked_binary_segment* current_binary_segment)
+static void free_binary_segment(linked_binary_segment* current_binary_segment)
 {
 	linked_binary_segment* next_binary_segment = NULL;
 	while(1)
@@ -1535,7 +1463,7 @@ inline void free_binary_segment(linked_binary_segment* current_binary_segment)
 	}
 }
 
-inline void free_instruction(linked_instruction* current_instruction)
+static void free_instruction(linked_instruction* current_instruction)
 {
 	linked_instruction* next_instruction = NULL;
 	while(1)
@@ -1548,7 +1476,7 @@ inline void free_instruction(linked_instruction* current_instruction)
 	}
 }
 
-inline unsigned long get_binary_segment_end(linked_binary_segment* current_binary_segment)
+static unsigned long get_binary_segment_end(linked_binary_segment* current_binary_segment)
 {
 	unsigned long end_address;
 	linked_instruction* current_instruction = current_binary_segment->instruction_head;
@@ -1563,10 +1491,11 @@ inline unsigned long get_binary_segment_end(linked_binary_segment* current_binar
 	return end_address;
 }
 
-inline unsigned long get_binary_size(linked_binary_segment* binary_segment_head)
+//Returns the size in bytes of the output image. The image always starts at address 0,
+//so that the buffer offset of each instruction equals its byte address.
+static unsigned long get_binary_size(linked_binary_segment* binary_segment_head)
 {
 	unsigned long end = 0;
-	unsigned long start = 0xFFFFFFFF;
 	linked_binary_segment* current_segment = binary_segment_head;
 
 	while(1)
@@ -1574,15 +1503,13 @@ inline unsigned long get_binary_size(linked_binary_segment* binary_segment_head)
 		current_segment = current_segment->next;
 		if(current_segment == NULL)
 			break;
-		if(current_segment->start_address < start)
-			start = current_segment->start_address;
 		if(current_segment->end_address > end)
 			end = current_segment->end_address;
 	}
-	return (end - start) + 2;
+	return end + 2;
 }
 
-inline void fill_buf(linked_binary_segment* binary_segment_head, uint8_t* buffer)
+static void fill_buf(linked_binary_segment* binary_segment_head, uint8_t* buffer)
 {
 	linked_binary_segment* current_segment = binary_segment_head;
 
@@ -1591,32 +1518,21 @@ inline void fill_buf(linked_binary_segment* binary_segment_head, uint8_t* buffer
 		current_segment = current_segment->next;
 		if(current_segment == NULL)
 			break;
-		
+
 		linked_instruction* current_instruction = current_segment->instruction_head;
 		while(1)
 		{
 			current_instruction = current_instruction->next;
 			if(current_instruction == NULL)
 				break;
-			
-			// Do stuff
 			buffer[current_instruction->address] = current_instruction->instruction_low;
 			buffer[current_instruction->address + 1] = current_instruction->instruction_high;
 		}
 	}
 }
 
-int str_comp_partial(const char* str1, const char* str2)
-{
-	for(int i = 0; str1[i] && str2[i]; ++i)
-	{
-		if(str1[i] != str2[i])
-			return 0;
-	}
-	return 1;
-}
-
-int str_comp_word(const char* str1, const char* str2)
+//Returns 1 if str1 starts with the word str2 (followed by a space, tab, or end of string)
+static int str_comp_word(const char* str1, const char* str2)
 {
 	unsigned int i;
 	for(i = 0; str1[i] && str2[i]; ++i)
@@ -1624,14 +1540,14 @@ int str_comp_word(const char* str1, const char* str2)
 		if(str1[i] != str2[i])
 			return 0;
 	}
-	
-	char next = str1[i] | str2[i];
+
+	char next = (char)(str1[i] | str2[i]);
 	if(next == 0x00 || next == '\t' || next == ' ')
 		return 1;
 	return 0;
 }
 
-inline void find_and_replace(linked_line* current_node, char* s_replace, char* s_new)
+static void find_and_replace(linked_line* current_node, const char* s_replace, char* s_new)
 {
 	unsigned int word_start;
 	unsigned int word_end;
@@ -1651,7 +1567,7 @@ inline void find_and_replace(linked_line* current_node, char* s_replace, char* s
 	}
 }
 
-inline int str_find_word(char* where, char* what, unsigned int* start, unsigned int* end)
+static int str_find_word(const char* where, const char* what, unsigned int* start, unsigned int* end)
 {
 	unsigned int what_size = str_size(what);
 	unsigned int where_size = str_size(where);
@@ -1679,7 +1595,7 @@ inline int str_find_word(char* where, char* what, unsigned int* start, unsigned 
 	return 0;
 }
 
-inline void str_replace(char** where, char* s_new, unsigned int word_start, unsigned int word_end)
+static void str_replace(char** where, const char* s_new, unsigned int word_start, unsigned int word_end)
 {
 	char* old_string = *where;
 	unsigned int old_size = str_size(*where);
@@ -1708,7 +1624,7 @@ inline void str_replace(char** where, char* s_new, unsigned int word_start, unsi
 	*where = new_string;
 }
 
-unsigned int str_size(char* s_input)
+static unsigned int str_size(const char* s_input)
 {
 	unsigned int size = 0;
 	for(unsigned int d = 0; 1; ++d)
@@ -1720,53 +1636,50 @@ unsigned int str_size(char* s_input)
 	return size;
 }
 
-void replace_file_extension(char* new_ext, char* out_name, char* new_name)
+static int str_equal_nocase(const char* str1, const char* str2)
 {
-	uint8_t count = 0;
-	uint8_t count_copy;
-	//copy string and get its length
-	do
+	while(*str1 && (toupper((unsigned char)*str1) == toupper((unsigned char)*str2)))
 	{
-		new_name[count] = out_name[count];
-		++count;
-	}while(out_name[count]);
-	count_copy = count;
-	//search for a '.' starting from the end
-	while(count)
-	{
-		count = count - 1;
-		if(new_name[count] == '.')	//replace it and what follows with .mif
-		{
-			for(unsigned int d = 0; d < 5; ++d)
-			{
-				new_name[count] = new_ext[d];
-				count = count + 1;
-			}
-			break;
-		}
+		++str1;
+		++str2;
 	}
-	//check if the file name had no '.'
-	if(count == 0)
-	{
-		count = count_copy;
-		for(unsigned int d = 0; d < 5; ++d)
-		{
-			new_name[count] = new_ext[d];
-			count = count + 1;
-		}
-	}
+	return toupper((unsigned char)*str1) == toupper((unsigned char)*str2);
 }
 
-void write_mif(char* out_name, uint8_t* out_data, unsigned long prg_size)
+static const char* str_or_empty(const char* s)
 {
-	static char mif_string[] = ".mif";
-	char new_name[32];
-	replace_file_extension(mif_string, out_name, new_name);
+	return s ? s : "";
+}
 
+//Returns a newly allocated copy of out_name with its extension replaced by (or appended with) new_ext.
+//Only a '.' in the file name part counts as an extension, leading dots and directories are ignored.
+static char* replace_file_extension(const char* new_ext, const char* out_name)
+{
+	size_t name_length = strlen(out_name);
+	const char* base_name = strrchr(out_name, '/');
+	base_name = base_name ? base_name + 1 : out_name;
+	const char* dot = strrchr(base_name, '.');
+	if((dot == NULL) || (dot == base_name))
+		dot = out_name + name_length;
+	size_t stem_length = (size_t)(dot - out_name);
+	char* new_name = (char*)malloc(stem_length + strlen(new_ext) + 1);
+	memcpy(new_name, out_name, stem_length);
+	strcpy(new_name + stem_length, new_ext);
+	return new_name;
+}
+
+static unsigned int word_at(const uint8_t* out_data, unsigned long address)
+{
+	return ((unsigned int)out_data[address * 2 + 1] << 8) | out_data[address * 2];
+}
+
+static void write_mif(const char* out_name, const uint8_t* out_data, unsigned long prg_size)
+{
+	char* new_name = replace_file_extension(".mif", out_name);
 	FILE* mif_file = fopen(new_name, "w");
 	if(mif_file == NULL)
 	{
-		printf("Error creating mif file!");
+		printf("Error creating mif file: %s\n", new_name);
 		exit(1);
 	}
 	fprintf(mif_file, "DEPTH = %lu;\n", prg_size / 2);	//prg_size is in bytes, we want words
@@ -1776,32 +1689,29 @@ void write_mif(char* out_name, uint8_t* out_data, unsigned long prg_size)
 	fprintf(mif_file, "CONTENT\nBEGIN\n");
 	for(unsigned long address = 0; address < (prg_size / 2); ++address)
 	{
-		fprintf(mif_file, "%lX : %04X;\n", address, ((out_data[address * 2 + 1] << 8) | out_data[address * 2]));
+		fprintf(mif_file, "%lX : %04X;\n", address, word_at(out_data, address));
 	}
 	fprintf(mif_file, "END;\n");
 	fclose(mif_file);
+	free(new_name);
 }
 
-void write_coe(char* out_name, uint8_t* out_data, unsigned long prg_size)
+static void write_coe(const char* out_name, const uint8_t* out_data, unsigned long prg_size)
 {
-	static char coe_string[] = ".coe";
-	char new_name[32];
-	replace_file_extension(coe_string, out_name, new_name);
-
+	char* new_name = replace_file_extension(".coe", out_name);
 	FILE* coe_file = fopen(new_name, "w");
 	if(coe_file == NULL)
 	{
-		printf("Error creating coe file!");
+		printf("Error creating coe file: %s\n", new_name);
 		exit(1);
 	}
 	fprintf(coe_file, "memory_initialization_radix=16;\n");
 	fprintf(coe_file, "memory_initialization_vector=\n");
 	for(unsigned long address = 0; address < (prg_size / 2); ++address)
 	{
-		if((address + 1) < (prg_size / 2))
-			fprintf(coe_file, "%04X,\n", ((out_data[address * 2 + 1] << 8) | out_data[address * 2]));
-		else
-			fprintf(coe_file, "%04X;\n", ((out_data[address * 2 + 1] << 8) | out_data[address * 2]));
+		fprintf(coe_file, "%04X%c\n", word_at(out_data, address), ((address + 1) < (prg_size / 2)) ? ',' : ';');
 	}
 	fclose(coe_file);
+	free(new_name);
 }
+
