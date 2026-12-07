@@ -1,3 +1,7 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include "RIPTIDE_Assembler.h"
 #include "range_sort.h"
 
 typedef struct S_RANGE

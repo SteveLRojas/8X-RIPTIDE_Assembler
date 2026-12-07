@@ -31,6 +31,10 @@
 //**************************************************
 
 #include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
 #include "RIPTIDE_Assembler.h"
 #include "range_sort.h"
 #include "label_hash.h"
@@ -828,17 +832,17 @@ static void load_file(const char* file_name, linked_line* head)
 		{
 			if(current_line[i] == 0x00)
 				break;
-			if((current_line[i] > 0x60) & (current_line[i] < 0x7b))
+			if((current_line[i] >= 'a' & (current_line[i] <='z'))
 				current_line[i] = (char)(current_line[i] - 0x20);
 		}
 		if(current_line[0] != ';')
 		{
-			if((current_line[0] > 0x40) && (current_line[0] < 0x5b))	//alpha char
+			if(current_line[0] == '`')
 			{
-				//line contains a label
+				//line is a macro directive
 				//extract label
 				label_end = 0;
-				while((current_line[label_end] != 0x20) && (current_line[label_end] != 0x0a) && (current_line[label_end] != 0x09) && (current_line[label_end] != 0x0d) && (current_line[label_end] != 0x00))
+				while((current_line[label_end] != ' ') && (current_line[label_end] != '\n') && (current_line[label_end] != '\t') && (current_line[label_end] != '\r') && (current_line[label_end] != 0x00))
 				{
 					++label_end;
 					if(label_end == 128)
@@ -851,9 +855,93 @@ static void load_file(const char* file_name, linked_line* head)
 				line_start = label_end;
 				line_end = 0;
 				//find line start
-				while(((current_line[line_start] < 0x41) || (current_line[line_start] > 0x5A)) && (current_line[line_start] != 0x22))
+				while(((current_line[line_start] < 'A') || (current_line[line_start] > 'Z')) && (current_line[line_start] != '\"'))
 				{
-					if((current_line[line_start] == ';') || (current_line[line_start] == 0x0a) || (current_line[line_start] == 0x0D) || (current_line[line_start] == 0x00))
+					if((current_line[line_start] == ';') || (current_line[line_start] == '\n') || (current_line[line_start] == '\r') || (current_line[line_start] == 0x00))
+					{
+						//line is only a label
+						line_start = 0;
+						break;
+					}
+					++line_start;
+					if(line_start == 256)
+					{
+						printf("syntax error in line %lu in file %s\n", current_source_line, name_table[name_index]);
+						exit(1);
+					}
+				}
+				if(line_start == 0)
+				{
+					//create new node
+					floating_label_size = 0;	//this line has its own label
+					current_node->next = (linked_line*)malloc(sizeof(linked_line));
+					current_node = current_node->next;
+					current_node->next = NULL;
+					current_node->n_line = current_source_line;
+					current_node->name_index = name_index;
+					current_node->s_label = (char*)malloc(sizeof(char) * (label_end));
+					current_node->s_line = NULL;
+					for(unsigned int i = 1; i < label_end; ++i)	//skipping the '`'
+					{
+						current_node->s_label[i] = current_line[i];
+					}
+					current_node->s_label[label_end] = 0x00;
+				}
+				else
+				{
+					//find line end
+					line_end = line_start;
+					while((current_line[line_end] != ';') && (current_line[line_end] != '\n') && (current_line[line_end] != '\r') && (current_line[line_end] != 0x00))
+					{
+						++line_end;
+						if(line_end == 256)
+						{
+							printf("syntax error in line %lu in file %s\n", current_source_line, name_table[name_index]);
+							exit(1);
+						}
+					}
+					//create new node
+					floating_label_size = 0;	//this line has its own label
+					current_node->next = (linked_line*)malloc(sizeof(linked_line));
+					current_node = current_node->next;
+					current_node->next = NULL;
+					current_node->n_line = current_source_line;
+					current_node->name_index = name_index;
+					current_node->s_label = (char*)malloc(sizeof(char) * (label_end + 1));
+					current_node->s_line = (char*)malloc(sizeof(char) * (line_end + 1 - line_start));
+					for(unsigned int i = 0; i < label_end; ++i)
+					{
+						current_node->s_label[i] = current_line[i];
+					}
+					current_node->s_label[label_end] = 0x00;
+					for(unsigned int i = 0; i < (line_end - line_start); ++i)
+					{
+						current_node->s_line[i] = current_line[i + line_start];
+					}
+					current_node->s_line[line_end - line_start] = 0x00;
+				}
+			}
+			else if((current_line[0] >= 'A') && (current_line[0] < 'Z'))	//alpha char
+			{
+				//line contains a label
+				//extract label
+				label_end = 0;
+				while((current_line[label_end] != ' ') && (current_line[label_end] != '\n') && (current_line[label_end] != '\t') && (current_line[label_end] != '\r') && (current_line[label_end] != 0x00))
+				{
+					++label_end;
+					if(label_end == 128)
+					{
+						printf("syntax error in line %lu in file %s\n", current_source_line, name_table[name_index]);
+						exit(1);
+					}
+				}
+				//extract rest of the line
+				line_start = label_end;
+				line_end = 0;
+				//find line start
+				while(((current_line[line_start] < 'A') || (current_line[line_start] > 'Z')) && (current_line[line_start] != '\"'))
+				{
+					if((current_line[line_start] == ';') || (current_line[line_start] == '\n') || (current_line[line_start] == '\r') || (current_line[line_start] == 0x00))
 					{
 						//line is only a label
 						line_start = 0;
@@ -911,7 +999,7 @@ static void load_file(const char* file_name, linked_line* head)
 					current_node->s_line[line_end - line_start] = 0x00;
 				}
 			}
-			else if((current_line[0] == 0x20) || (current_line[0] == 0x09))
+			else if((current_line[0] == 0x20) || (current_line[0] == 0x09))	//space or tab
 			{
 				//line has no label
 				line_start = 0;

@@ -1,3 +1,8 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include "RIPTIDE_Assembler.h"
 #include "label_hash.h"
 
 typedef struct LABEL_NODE

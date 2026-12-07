@@ -1,11 +1,6 @@
 #ifndef RIPTIDE_ASSEMBLER_H
 #define RIPTIDE_ASSEMBLER_H
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <string.h>
-
 //Represents a line of the source code after initial parsing.
 typedef struct LINKED_LINE
 {
