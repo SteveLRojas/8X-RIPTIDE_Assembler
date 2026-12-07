@@ -55,3 +55,10 @@ Revision 6:
     Replaced segment heap sort with qsort.
     Fixed all compiler warnings and freed label map collision nodes.
     Removed -march=native from the Makefile.
+
+Revision 7:
+    Macro directives are now written `MACRO and `ENDMACRO. MACRO and ENDMACRO are no longer reserved and can be used as labels.
+    Fixed bare `ENDMACRO deleting the following line of code.
+    Added errors for unknown directives, `MACRO without a name, `ENDMACRO without `MACRO, and `MACRO inside a macro definition.
+    Updated RIPTIDE_test.asm with new `HIGH and `LOW keywords.
+    Updated documentation with new macro keywords.

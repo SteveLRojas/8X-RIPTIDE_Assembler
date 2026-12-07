@@ -23,32 +23,41 @@ All reproducers assume the RIPTIDE-III register defines (`AUX EQU R0`, `IVL EQU 
   is not checked.
 - Code quality: merged ALU encoders, debug-only macro messages, no NULL `%s` in debug output, code
   moved out of headers, warning-free build with `-Wall -Wextra -Wconversion`, no `-march=native`.
+- Issue 1 (bare `ENDMACRO` deleted the next line of code). Macro directives are now written
+  `` `MACRO `` / `` `ENDMACRO `` and are recognized in `load_file` before label handling, so a
+  bare `` `ENDMACRO `` no longer takes the following line. `MACRO` and `ENDMACRO` are no longer
+  reserved and can be used as labels. The old syntax without the backtick is no longer accepted
+  (it ends in an "Invalid mnemonic" error). New errors: unknown directive (for example
+  `` `FOO ``), `` `MACRO `` without a name, `` `ENDMACRO `` without `` `MACRO ``, and `` `MACRO ``
+  inside a macro definition.
+  
+## Fixed in Revision 7
+
+- Issue 1 (bare `ENDMACRO` deleted the next line of code). Macro directives are now written
+  `` `MACRO `` / `` `ENDMACRO `` and are recognized in `load_file` before label handling, so a
+  bare `` `ENDMACRO `` no longer takes the following line. `MACRO` and `ENDMACRO` are no longer
+  reserved and can be used as labels. The old syntax without the backtick is no longer accepted
+  (it ends in an "Invalid mnemonic" error). New errors: unknown directive (for example
+  `` `FOO ``), `` `MACRO `` without a name, `` `ENDMACRO `` without `` `MACRO ``, and `` `MACRO ``
+  inside a macro definition.
+- Issue 22 (`examples/8X-RIPTIDE_test.asm` does not assemble). 8X-RIPTIDE_test.asm updated with new `` `HIGH `` and `` `LOW keywords ``.
+- Issue 23 (The manual shows the old macro syntax). Updated documentation with new macro syntax.
 
 ## Open issues
 
+Issue numbers are kept stable; fixed issues are removed from this list and noted above.
+
 ### Macros
 
-1. **Bare `ENDMACRO` deletes the next line of code** (confirmed in review). A line containing
-   only a label becomes a floating label that is attached to the next code line, so `ENDMACRO`
-   on its own line makes the next line the macro end, and that line is discarded.
-   ```
-   MACRO FOO
-       NOP
-   ENDMACRO
-       ORG 0        ; <- removed
-   ```
-   Workaround: write `ENDMACRO <name>`. Fix: recognize `MACRO`/`ENDMACRO` in `load_file` before
-   label/floating-label handling.
-
 2. **Parameters are substituted one after another** (confirmed in review). With
-   `MACRO SWAP X,Y` / `MOVE X,AUX` / `MOVE Y,X`, the instance `SWAP Y,R3` first rewrites `X` to `Y`
+   `` `MACRO SWAP X,Y `` / `MOVE X,AUX` / `MOVE Y,X`, the instance `SWAP Y,R3` first rewrites `X` to `Y`
    and then rewrites every `Y` (including the new one) to `R3`. Fix: substitute all formal
    parameters in a single pass per line, or rename formals to unique placeholders first.
 
 3. **A tab after the macro name in an instance drops all parameters** (confirmed in review). Only
    `' '` is accepted as the separator. Fix: also accept `'\t'`.
 
-4. **Wrong parameter count is only a warning** (confirmed). `TWO R1` for `MACRO TWO A,B` prints a
+4. **Wrong parameter count is only a warning** (confirmed). `TWO R1` for `` `MACRO TWO A,B `` prints a
    warning and leaves `B` in the code, which later fails with an unrelated error. Fix: make it an
    error.
 
@@ -132,8 +141,3 @@ All reproducers assume the RIPTIDE-III register defines (`AUX EQU R0`, `IVL EQU 
 21. **The `-BIN` output file is not checked** (code reading). `fopen` is not checked for NULL, and
     if `fwrite` writes nothing the loop never ends. Fix: check `fopen` and exit when `fwrite`
     returns 0.
-
-### Examples
-
-22. **`examples/8X-RIPTIDE_test.asm` does not assemble** (confirmed, also in Revision 5). It uses
-    the old `HIGH`/`LOW` keywords, which were replaced by `` `HIGH ``/`` `LOW `` in Revision 1.

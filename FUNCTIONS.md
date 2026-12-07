@@ -9,7 +9,7 @@ Brief description of every function in `RIPTIDE_Assembler/`.
 | Function | Description |
 |----------|-------------|
 | `main` | Runs the whole assembler. It parses the command-line options (`-ASM`, `-BIN`, `-MIF`, `-COE`, `-DEBUG`), loads the source file and merges in `INCLUDE` files. Then it applies `EQU` substitutions, collects and expands macros, and finds each line's mnemonic. It splits the code into `ORG` segments, builds the label table and encodes each instruction. Finally it checks for overlapping segments and writes the BIN/MIF/COE outputs. |
-| `load_file` | Reads one source file into the linked line list. It records the file name in `name_table` and converts each line to upper case. It splits each line into an optional label and the code, and strips comments and blank lines. A label on a line by itself is attached to the next line that has code. |
+| `load_file` | Reads one source file into the linked line list. It records the file name in `name_table` and converts each line to upper case. It splits each line into an optional label and the code, and strips comments and blank lines. Lines starting with `` ` `` are macro directives (`` `MACRO ``/`` `ENDMACRO ``). The directive name, including the backtick, is stored as the label, and the code field is NULL when the directive has no operands. Unknown directives are an error. A label on a line by itself is attached to the next line that has code. |
 | `include_merge` | Replaces an `INCLUDE` line in the main list with the lines just loaded from the included file. |
 
 ### Instruction encoders

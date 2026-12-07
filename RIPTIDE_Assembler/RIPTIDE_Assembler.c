@@ -45,8 +45,8 @@ enum
 };
 static const char* const mnemonics[N_MNEMONICS] = {"MOVE", "ADD", "AND", "XOR", "XEC", "NZT", "XMIT", "JMP", "CALL", "RET", "NOP", "ORG"};
 static const char include_string[] = "INCLUDE";
-static const char macro_string[] = "MACRO";
-static const char endmacro_string[] = "ENDMACRO";
+static const char macro_string[] = "`MACRO";
+static const char endmacro_string[] = "`ENDMACRO";
 static const char equ_string[] = "EQU";
 static const char high_string[] = "`HIGH";
 static const char low_string[] = "`LOW";
@@ -243,7 +243,7 @@ int main(int argc, char** argv)
 		current_node = current_node->next;
 		if(current_node == NULL)
 			break;
-		if(str_comp_word(current_node->s_line, equ_string))
+		if(current_node->s_line && str_comp_word(current_node->s_line, equ_string))
 		{
 			if(current_node->s_label == NULL)
 			{
@@ -269,8 +269,18 @@ int main(int argc, char** argv)
 		current_node = current_node->next;
 		if(current_node == NULL)
 			break;
+		if(current_node->s_label && !strcmp(current_node->s_label, endmacro_string))
+		{
+			printf("`ENDMACRO without `MACRO in line %lu in file %s\n", current_node->n_line, name_table[current_node->name_index]);
+			exit(1);
+		}
 		if(current_node->s_label && !strcmp(current_node->s_label, macro_string))	//found start of a macro
 		{
+			if(current_node->s_line == NULL)
+			{
+				printf("`MACRO without a name in line %lu in file %s\n", current_node->n_line, name_table[current_node->name_index]);
+				exit(1);
+			}
 			//create new macro node
 			current_macro->next = (linked_macro*)malloc(sizeof(linked_macro));
 			current_macro = current_macro->next;
@@ -326,6 +336,11 @@ int main(int argc, char** argv)
 				if(current_macro_line == NULL)
 				{
 					printf("Could not find end of macro at line %lu in file %s\n", current_macro->n_line, name_table[current_macro->name_index]);
+					exit(1);
+				}
+				if(current_macro_line->s_label && !strcmp(current_macro_line->s_label, macro_string))
+				{
+					printf("`MACRO inside the definition of macro %s in line %lu in file %s\n", current_macro->macro_name, current_macro_line->n_line, name_table[current_macro_line->name_index]);
 					exit(1);
 				}
 				if(current_macro_line->s_label && !strcmp(current_macro_line->s_label, endmacro_string))	//found end of macro
@@ -832,7 +847,7 @@ static void load_file(const char* file_name, linked_line* head)
 		{
 			if(current_line[i] == 0x00)
 				break;
-			if((current_line[i] >= 'a' & (current_line[i] <='z'))
+			if((current_line[i] >= 'a') && (current_line[i] <= 'z'))
 				current_line[i] = (char)(current_line[i] - 0x20);
 		}
 		if(current_line[0] != ';')
@@ -870,22 +885,28 @@ static void load_file(const char* file_name, linked_line* head)
 						exit(1);
 					}
 				}
+				//create new node, the directive name (including the '`') is stored as the label
+				floating_label_size = 0;	//this line has its own label
+				current_node->next = (linked_line*)malloc(sizeof(linked_line));
+				current_node = current_node->next;
+				current_node->next = NULL;
+				current_node->n_line = current_source_line;
+				current_node->name_index = name_index;
+				current_node->s_label = (char*)malloc(sizeof(char) * (label_end + 1));
+				for(unsigned int i = 0; i < label_end; ++i)
+				{
+					current_node->s_label[i] = current_line[i];
+				}
+				current_node->s_label[label_end] = 0x00;
+				if(strcmp(current_node->s_label, macro_string) && strcmp(current_node->s_label, endmacro_string))
+				{
+					printf("Unknown directive: %s in line %lu in file %s\n", current_node->s_label, current_source_line, name_table[name_index]);
+					exit(1);
+				}
 				if(line_start == 0)
 				{
-					//create new node
-					floating_label_size = 0;	//this line has its own label
-					current_node->next = (linked_line*)malloc(sizeof(linked_line));
-					current_node = current_node->next;
-					current_node->next = NULL;
-					current_node->n_line = current_source_line;
-					current_node->name_index = name_index;
-					current_node->s_label = (char*)malloc(sizeof(char) * (label_end));
+					//directive has no operands
 					current_node->s_line = NULL;
-					for(unsigned int i = 1; i < label_end; ++i)	//skipping the '`'
-					{
-						current_node->s_label[i] = current_line[i];
-					}
-					current_node->s_label[label_end] = 0x00;
 				}
 				else
 				{
@@ -900,20 +921,7 @@ static void load_file(const char* file_name, linked_line* head)
 							exit(1);
 						}
 					}
-					//create new node
-					floating_label_size = 0;	//this line has its own label
-					current_node->next = (linked_line*)malloc(sizeof(linked_line));
-					current_node = current_node->next;
-					current_node->next = NULL;
-					current_node->n_line = current_source_line;
-					current_node->name_index = name_index;
-					current_node->s_label = (char*)malloc(sizeof(char) * (label_end + 1));
 					current_node->s_line = (char*)malloc(sizeof(char) * (line_end + 1 - line_start));
-					for(unsigned int i = 0; i < label_end; ++i)
-					{
-						current_node->s_label[i] = current_line[i];
-					}
-					current_node->s_label[label_end] = 0x00;
 					for(unsigned int i = 0; i < (line_end - line_start); ++i)
 					{
 						current_node->s_line[i] = current_line[i + line_start];
@@ -921,7 +929,7 @@ static void load_file(const char* file_name, linked_line* head)
 					current_node->s_line[line_end - line_start] = 0x00;
 				}
 			}
-			else if((current_line[0] >= 'A') && (current_line[0] < 'Z'))	//alpha char
+			else if((current_line[0] >= 'A') && (current_line[0] <= 'Z'))	//alpha char
 			{
 				//line contains a label
 				//extract label

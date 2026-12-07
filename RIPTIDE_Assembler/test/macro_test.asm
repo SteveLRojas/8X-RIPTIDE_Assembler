@@ -5,11 +5,11 @@ INCLUDE "RIPTIDE-III.INC"
 ham equ r1
 cheese equ r2
 
-macro nothingburger nothing, burger
+`macro nothingburger nothing, burger
     nop
     move nothing, 8, burger
     nop
-endmacro nothingburger
+`endmacro nothingburger
 
 	ORG 0
 	JMP INT_RESET
