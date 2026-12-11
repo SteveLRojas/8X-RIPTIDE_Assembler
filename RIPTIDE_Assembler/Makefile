@@ -7,8 +7,8 @@ TARGET = ./bin/8xasm
 all: $(TARGET)
 
 
-TARGET_OBJS = RIPTIDE_Assembler.o label_hash.o range_sort.o
-HEADERS = RIPTIDE_Assembler.h label_hash.h range_sort.h
+TARGET_OBJS = RIPTIDE_Assembler.o label_hash.o range_sort.o argparse.o
+HEADERS = RIPTIDE_Assembler.h label_hash.h range_sort.h argparse.h
 
 $(TARGET): $(TARGET_OBJS)
 	mkdir -p $(dir $@)

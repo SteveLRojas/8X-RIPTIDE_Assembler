@@ -38,6 +38,7 @@
 #include "RIPTIDE_Assembler.h"
 #include "range_sort.h"
 #include "label_hash.h"
+#include "argparse.h"
 
 enum
 {
@@ -50,14 +51,8 @@ static const char endmacro_string[] = "`ENDMACRO";
 static const char equ_string[] = "EQU";
 static const char high_string[] = "`HIGH";
 static const char low_string[] = "`LOW";
-static const char debug_string[] = "-DEBUG";
-static const char asm_string[] = "-ASM";
-static const char bin_string[] = "-BIN";
-static const char coe_string[] = "-COE";
-static const char mif_string[] = "-MIF";
 
 char* name_table[N_NAMES];
-uint8_t debug_enable;
 
 static void load_file(const char* file_name, linked_line* head);
 static void include_merge(linked_line* prev_node, linked_line* include_node, linked_line* new_head);
@@ -83,7 +78,6 @@ static unsigned long get_binary_segment_end(linked_binary_segment* current_binar
 static unsigned long get_binary_size(linked_binary_segment* binary_segment_head);
 static void fill_buf(linked_binary_segment* binary_segment_head, uint8_t* buffer);
 static int str_comp_word(const char* str1, const char* str2);
-static int str_equal_nocase(const char* str1, const char* str2);
 static const char* str_or_empty(const char* s);
 static void find_and_replace(linked_line* current_node, const char* s_replace, char* s_new);
 static int str_find_word(const char* where, const char* what, unsigned int* start, unsigned int* end);
@@ -95,10 +89,6 @@ static void write_coe(const char* out_name, const uint8_t* out_data, unsigned lo
 
 int main(int argc, char** argv)
 {
-	unsigned int asm_index = 0;
-	unsigned int bin_index = 0;
-	unsigned int coe_index = 0;
-	unsigned int mif_index = 0;
 	linked_line* head = (linked_line*)malloc(sizeof(linked_line));
 	linked_line* current_node = head;
     linked_macro* macro_head = (linked_macro*)malloc(sizeof(linked_macro));
@@ -135,67 +125,7 @@ int main(int argc, char** argv)
 	source_segment_head->source_head = NULL;
 	source_segment_head->next = NULL;
 
-	//Parse program arguments
-	unsigned int arg = 1;
-	if(argc == 1)
-	{
-		printf("Usage: -ASM <source file> -BIN <output binary> -COE <output coe file> -MIF <output mif file> -DEBUG\n");
-		printf("-BIN, -COE, -MIF are optional, but at least one must be specified\n");
-		printf("-DEBUG is optional\n");
-		exit(1);
-	}
-	while(arg < (unsigned int)argc)
-	{
-		if(argv[arg][0] == '-')
-		{
-			const char* flag = argv[arg];
-			if(str_equal_nocase(flag, asm_string))
-			{
-				asm_index = ++arg;
-			}
-			else if(str_equal_nocase(flag, bin_string))
-			{
-				bin_index = ++arg;
-			}
-			else if(str_equal_nocase(flag, coe_string))
-			{
-				coe_index = ++arg;
-			}
-			else if(str_equal_nocase(flag, mif_string))
-			{
-				mif_index = ++arg;
-			}
-			else if(str_equal_nocase(flag, debug_string))
-			{
-				debug_enable = 0xFF;
-			}
-			else
-			{
-				printf("Unknown option: %s\n", flag);
-				exit(1);
-			}
-			++arg;
-		}
-		else
-		{
-			asm_index = arg++;
-		}
-	}
-	if(arg > (unsigned int)argc)
-	{
-		printf("Invalid arguments!\n");
-		exit(1);
-	}
-	if(asm_index == 0)
-	{
-		printf("No source file specified!\n");
-		exit(1);
-	}
-	if(bin_index == 0 && coe_index == 0 && mif_index == 0)
-	{
-		printf("No output file specified!\n");
-		exit(1);
-	}
+	parse_args(argc, argv);
 
 	//Load source file
 	load_file(argv[asm_index], head);
@@ -1730,16 +1660,6 @@ static unsigned int str_size(const char* s_input)
 			break;
 	}
 	return size;
-}
-
-static int str_equal_nocase(const char* str1, const char* str2)
-{
-	while(*str1 && (toupper((unsigned char)*str1) == toupper((unsigned char)*str2)))
-	{
-		++str1;
-		++str2;
-	}
-	return toupper((unsigned char)*str1) == toupper((unsigned char)*str2);
 }
 
 static const char* str_or_empty(const char* s)
