@@ -70,7 +70,7 @@ void to_caps(char* str)
 		if(str[d] == ';')	//skip comments
 			return;
 		if((str[d] > 0x60) & (str[d] < 0x7B))
-			str[d] = str[d] - 0x20;
+			str[d] = (char)(str[d] - 0x20);
 		prev_char = str[d];
 		++d;
 	}

@@ -15,12 +15,16 @@ typedef struct LINKED_LINE
 
 typedef struct LINKED_MACRO
 {
-	linked_line* line_head;
-	char* macro_name;
-	char* formal_parameters;
+	linked_line* line_head;		//dummy head of the macro body
+	char* macro_name;		//buffer that also holds the formal parameter names
+	char** formal_parameters;	//formal parameter names (point into macro_name)
+	unsigned int n_parameters;
+	char** local_labels;		//labels defined in the body that are not formal parameters (point into the body)
+	unsigned int n_local_labels;
 	unsigned long n_line;
 	uint8_t name_index;
-	struct LINKED_MACRO* next;
+	struct LINKED_MACRO* next;	//next macro in definition order
+	struct LINKED_MACRO* hash_next;	//next macro in the same macro map bucket
 } linked_macro;
 
 typedef struct LINKED_SOURCE

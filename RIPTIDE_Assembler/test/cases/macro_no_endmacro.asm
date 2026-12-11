@@ -1,0 +1,3 @@
+`MACRO FOO
+	NOP
+	ORG 0

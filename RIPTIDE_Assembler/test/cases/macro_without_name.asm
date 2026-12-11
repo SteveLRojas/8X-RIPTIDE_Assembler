@@ -1,0 +1,4 @@
+`MACRO
+	NOP
+`ENDMACRO
+	ORG 0

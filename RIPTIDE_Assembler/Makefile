@@ -17,6 +17,10 @@ $(TARGET): $(TARGET_OBJS)
 %.o: %.c $(HEADERS)
 	$(CC) -c $(CFLAGS) $< -o $@
 
+.PHONY: test
+test: $(TARGET)
+	./test/run_tests.sh
+
 .PHONY: clean
 clean:
 	$(RM) -f $(TARGET) *.o

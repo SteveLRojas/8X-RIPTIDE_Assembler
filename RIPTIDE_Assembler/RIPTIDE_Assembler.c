@@ -54,6 +54,12 @@ static const char low_string[] = "`LOW";
 
 char* name_table[N_NAMES];
 
+#define MAX_MACRO_DEPTH 64
+
+static linked_macro** macro_map = NULL;
+static unsigned int macro_map_size = 0;
+static unsigned long macro_expansion_count = 0;
+
 static void load_file(const char* file_name, linked_line* head);
 static void include_merge(linked_line* prev_node, linked_line* include_node, linked_line* new_head);
 static void m_alu(linked_source* current_source, linked_instruction* current_instruction, uint8_t opcode);
@@ -68,6 +74,15 @@ static uint8_t regliv_machine_val(const char* operand, unsigned long line_num, u
 static void remove_spaces(char* s);
 static int split_operands(char* operands, char** first, char** second, char** third);
 static unsigned long label_or_immediate_value(const char* candidate, unsigned long line_num, uint8_t name_index);
+static unsigned int split_list(char* list, char*** items, unsigned long line_num, uint8_t name_index);
+static void find_local_labels(linked_macro* macro);
+static void build_macro_map(linked_macro* macro_head, unsigned int num_macros);
+static linked_macro* find_macro(const char* s_line);
+static linked_line* expand_macro_instance(const linked_macro* macro, linked_line* instance_node, linked_line* tail, unsigned int depth);
+static size_t substitute_words(const char* s, char* const* from, char* const* to, unsigned int n_words, char* out);
+static char* substitute_words_copy(const char* s, char* const* from, char* const* to, unsigned int n_words);
+static const char* lookup_word(const char* word, size_t length, char* const* from, char* const* to, unsigned int n_words);
+static int is_word_delimiter(char c);
 static void free_node(linked_line* current_node);
 static void free_macro(linked_macro* current_macro);
 static void free_source_segment(linked_source_segment* current_source_segment);
@@ -114,6 +129,7 @@ int main(int argc, char** argv)
 	macro_head->line_head = NULL;
 	macro_head->macro_name = NULL;
 	macro_head->formal_parameters = NULL;
+	macro_head->local_labels = NULL;
 	macro_head->next = NULL;
 
 	binary_segment_head->start_address = 0xffffffff;
@@ -192,6 +208,7 @@ int main(int argc, char** argv)
     //build list of macros
 	linked_line* prev_macro_line = NULL;
 	linked_line* current_macro_line = NULL;
+	unsigned int num_macros = 0;
 	current_node = head;
 	while(1)
 	{
@@ -220,36 +237,34 @@ int main(int argc, char** argv)
 			current_macro->name_index = current_node->name_index;
 			//fill macro name and formal parameters fields
 			current_macro->macro_name = current_node->s_line;
-			char* formal_parameters = current_macro->macro_name;
-			while(1)	//find first space after macro name to terminate the name string
+			current_macro->formal_parameters = NULL;
+			current_macro->n_parameters = 0;
+			current_macro->local_labels = NULL;
+			current_macro->n_local_labels = 0;
+			current_macro->hash_next = NULL;
+			char* formal_parameters = current_macro->macro_name + strcspn(current_macro->macro_name, " \t");
+			if(*formal_parameters)
 			{
-				if(*formal_parameters == 0x00)
-				{
-					formal_parameters = NULL;	//found null before any parameters...
-					break;
-				}
-				if(*formal_parameters == ' ' || *formal_parameters == '\t')
-				{
-					*formal_parameters = 0x00;	//terminate macro name
-					++formal_parameters;
-					while(1)	//look for the start of the formal parameters
-					{
-						if(*formal_parameters == 0x00)
-						{
-							formal_parameters = NULL;	//no parameters
-							break;
-						}
-						if(*formal_parameters != ' ' && *formal_parameters != '\t')	//found start of parameters
-						{
-							break;
-						}
-						++formal_parameters;
-					}
-					break;
-				}
+				*formal_parameters = 0x00;	//terminate macro name
 				++formal_parameters;
+				formal_parameters += strspn(formal_parameters, " \t");
 			}
-			current_macro->formal_parameters = formal_parameters;
+			if(*formal_parameters)
+			{
+				current_macro->n_parameters = split_list(formal_parameters, &current_macro->formal_parameters, current_node->n_line, current_node->name_index);
+				for(unsigned int d = 1; d < current_macro->n_parameters; ++d)
+				{
+					for(unsigned int e = 0; e < d; ++e)
+					{
+						if(!strcmp(current_macro->formal_parameters[d], current_macro->formal_parameters[e]))
+						{
+							printf("Duplicate parameter %s in macro %s in line %lu in file %s\n", current_macro->formal_parameters[d], current_macro->macro_name, current_node->n_line, name_table[current_node->name_index]);
+							exit(1);
+						}
+					}
+				}
+			}
+			++num_macros;
 			//create dummy line head
 			current_macro->line_head = (linked_line*)malloc(sizeof(linked_line));
 			current_macro_line = current_macro->line_head;
@@ -290,8 +305,10 @@ int main(int argc, char** argv)
 					break;
 				}
 			}
+			find_local_labels(current_macro);
 		}
 	}
+	build_macro_map(macro_head, num_macros);
 
 	//print macros
 	if(debug_enable)
@@ -304,8 +321,12 @@ int main(int argc, char** argv)
 				break;
 			printf("%lu ", current_macro->n_line);
 			printf("MACRO ");
-			printf("    %s ", current_macro->macro_name);
-			printf("%s\n", str_or_empty(current_macro->formal_parameters));
+			printf("    %s", current_macro->macro_name);
+			for(unsigned int d = 0; d < current_macro->n_parameters; ++d)
+			{
+				printf("%s%s", d ? "," : " ", current_macro->formal_parameters[d]);
+			}
+			printf("\n");
 			current_node = current_macro->line_head;
 			while(1)
 			{
@@ -320,138 +341,31 @@ int main(int argc, char** argv)
 		}
 	}
 
-	//expand macros
-	linked_line* macro_copy_line_head = NULL;
-	linked_line* current_macro_copy_line = NULL;
-	current_macro = macro_head;
-	while(1)
+	//expand macros in a single pass, instances inside macro bodies are expanded recursively
+	current_node = head;
+	while(current_node->next)
 	{
-		current_macro = current_macro->next;
+		linked_line* instance_node = current_node->next;
+		current_macro = find_macro(instance_node->s_line);
 		if(current_macro == NULL)
-			break;
-		char* macro_name = current_macro->macro_name;
-		char* formal_params_copy = NULL;
-		if(current_macro->formal_parameters)
-			formal_params_copy = (char*)malloc(str_size(current_macro->formal_parameters));	//will need copy of macro params
-		//find macro instances
-		current_node = head;
-		while(1)
 		{
-			prev_node = current_node;
-			current_node = current_node->next;
-			if(current_node == NULL)
-				break;
-			char* s_line = current_node->s_line;	//we can modify this only if it is a macro instance
-			if(str_comp_word(s_line, macro_name))
-			{
-				if(debug_enable)
-					printf("Found instance of macro %s in line %lu of file %s\n", macro_name, current_node->n_line, name_table[current_node->name_index]);
-				//create copy of macro code
-				macro_copy_line_head = (linked_line*)malloc(sizeof(linked_line));
-				current_macro_copy_line = macro_copy_line_head;
-				current_macro_line = current_macro->line_head;
-				while(1)
-				{
-					current_macro_line = current_macro_line->next;
-					if(current_macro_line == NULL)
-						break;
-					//create new line
-					current_macro_copy_line->next = (linked_line*)malloc(sizeof(linked_line));
-					current_macro_copy_line = current_macro_copy_line->next;
-					//copy line data
-					current_macro_copy_line->s_line = (char*)malloc(str_size(current_macro_line->s_line));
-					strcpy(current_macro_copy_line->s_line, current_macro_line->s_line);
-					current_macro_copy_line->s_label = NULL;
-					if(current_macro_line->s_label)
-					{
-						current_macro_copy_line->s_label = (char*)malloc(str_size(current_macro_line->s_label));
-						strcpy(current_macro_copy_line->s_label, current_macro_line->s_label);
-					}
-					current_macro_copy_line->n_line = current_macro_line->n_line;
-					current_macro_copy_line->name_index = current_macro_line->name_index;
-					current_macro_copy_line->mnemonic_index = current_macro_line->mnemonic_index;
-					current_macro_copy_line->mnemonic_end = current_macro_line->mnemonic_end;
-					current_macro_copy_line->next = NULL;
-				}
-				//find and replace formal parameters
-				if(current_macro->formal_parameters)	//the thing might not have any parameters
-				{
-					strcpy(formal_params_copy, current_macro->formal_parameters);
-					remove_spaces(formal_params_copy);
-					char* current_macro_param = formal_params_copy;	//this is what we want to replace
-					char* current_macro_param_end = current_macro_param;
-					char* current_instance_param = s_line;	//this is what we want to replace it with
-					char* current_instance_param_end = current_instance_param;
-					while(*current_instance_param_end)	//the first thing in the line is the macro name, skip
-					{
-						if(*current_instance_param_end == ' ')
-						{
-							*current_instance_param_end = 0x00;
-							++current_instance_param_end;
-							break;
-						}
-						++current_instance_param_end;
-					}
-					current_instance_param = current_instance_param_end;
-					while(*current_macro_param && *current_instance_param)
-					{
-						//find end of current_macro_param
-						while(*current_macro_param_end)
-						{
-							if(*current_macro_param_end == ',')
-							{
-								*current_macro_param_end = 0x00;
-								++current_macro_param_end;
-								break;
-							}
-							++current_macro_param_end;
-						}
-						while(*current_instance_param_end)
-						{
-							if(*current_instance_param_end == ',')
-							{
-								*current_instance_param_end = 0x00;
-								++current_instance_param_end;
-								break;
-							}
-							++current_instance_param_end;
-						}
-						find_and_replace(macro_copy_line_head->next, current_macro_param, current_instance_param);
-						current_instance_param = current_instance_param_end;	//advance to next instance param
-						current_macro_param = current_macro_param_end;	//advance to next macro param (if any)
-					}
-					//check that instance has the right number of params
-					if(*current_macro_param || *current_instance_param)
-					{
-						printf("Warning: Macro instance at line %lu in file %s does not match macro definition.\n", current_node->n_line, name_table[current_node->name_index]);
-					}
-				}
-				//attach macro copy to main list
-				prev_node->next = macro_copy_line_head->next;
-				current_macro_copy_line->next = current_node->next;
-				//free copy line head
-				free(macro_copy_line_head);
-				//keep macro reference label (if any)
-				if(current_node->s_label)
-                {
-                    if(!prev_node->next->s_label)
-                        prev_node->next->s_label = current_node->s_label;
-                    else
-                        free(current_node->s_label);
-                }
-                //free current node
-				free(current_node->s_line);
-				free(current_node);
-				current_node = prev_node;
-			}
+			current_node = instance_node;
+			continue;
 		}
-		//free formal_params_copy
-		free(formal_params_copy);
+		current_node->next = NULL;
+		linked_line* expansion_tail = expand_macro_instance(current_macro, instance_node, current_node, 1);
+		expansion_tail->next = instance_node->next;
+		free(instance_node->s_line);
+		free(instance_node);
+		current_node = expansion_tail;
 	}
 
 	//free macros
 	current_macro = macro_head;
 	free_macro(current_macro);
+	free(macro_map);
+	macro_map = NULL;
+	macro_map_size = 0;
 
 	//print lines
 	if(debug_enable)
@@ -1410,6 +1324,264 @@ static unsigned long label_or_immediate_value(const char* candidate, unsigned lo
 	}
 }
 
+//Splits a comma separated list in place after removing spaces. Returns the number of items and an
+//allocated array of pointers to them in *items. Empty items are an error.
+static unsigned int split_list(char* list, char*** items, unsigned long line_num, uint8_t name_index)
+{
+	remove_spaces(list);
+	unsigned int count = 1;
+	for(const char* c = list; *c; ++c)
+	{
+		if(*c == ',')
+			++count;
+	}
+	*items = (char**)malloc(count * sizeof(char*));
+	char* item = list;
+	for(unsigned int d = 0; d < count; ++d)
+	{
+		char* end = strchr(item, ',');
+		if(end)
+			*end = 0x00;
+		if(*item == 0x00)
+		{
+			printf("Empty macro parameter in line %lu in file %s\n", line_num, name_table[name_index]);
+			exit(1);
+		}
+		(*items)[d] = item;
+		if(end)
+			item = end + 1;
+	}
+	return count;
+}
+
+//Collects the labels defined in the macro body that are not formal parameters.
+//These labels are renamed on every expansion so that each expansion gets its own copy.
+static void find_local_labels(linked_macro* macro)
+{
+	unsigned int max_labels = 0;
+	for(linked_line* line = macro->line_head->next; line; line = line->next)
+	{
+		if(line->s_label)
+			++max_labels;
+	}
+	if(max_labels == 0)
+		return;
+	macro->local_labels = (char**)malloc(max_labels * sizeof(char*));
+	for(linked_line* line = macro->line_head->next; line; line = line->next)
+	{
+		if(line->s_label == NULL)
+			continue;
+		size_t length = strlen(line->s_label);
+		if(lookup_word(line->s_label, length, macro->formal_parameters, macro->formal_parameters, macro->n_parameters))
+			continue;
+		if(lookup_word(line->s_label, length, macro->local_labels, macro->local_labels, macro->n_local_labels))
+			continue;
+		macro->local_labels[macro->n_local_labels] = line->s_label;
+		++macro->n_local_labels;
+	}
+}
+
+static unsigned long word_hash(const char* s, size_t length)
+{
+	unsigned long hash = 5381;
+	for(size_t d = 0; d < length; ++d)
+	{
+		hash = ((hash << 5) + hash) + (unsigned char)s[d];
+	}
+	return hash;
+}
+
+static void build_macro_map(linked_macro* macro_head, unsigned int num_macros)
+{
+	macro_map_size = num_macros * 2 + 1;
+	macro_map = (linked_macro**)calloc(macro_map_size, sizeof(linked_macro*));
+	for(linked_macro* macro = macro_head->next; macro; macro = macro->next)
+	{
+		linked_macro* existing = find_macro(macro->macro_name);
+		if(existing)
+		{
+			printf("Macro %s in line %lu in file %s is already defined in line %lu in file %s\n", macro->macro_name, macro->n_line, name_table[macro->name_index], existing->n_line, name_table[existing->name_index]);
+			exit(1);
+		}
+		unsigned long index = word_hash(macro->macro_name, strlen(macro->macro_name)) % macro_map_size;
+		macro->hash_next = macro_map[index];
+		macro_map[index] = macro;
+	}
+}
+
+//Returns the macro whose name is the first word of s_line, or NULL if s_line is not a macro instance
+static linked_macro* find_macro(const char* s_line)
+{
+	if((s_line == NULL) || (macro_map_size == 0))
+		return NULL;
+	size_t length = strcspn(s_line, " \t");
+	for(linked_macro* macro = macro_map[word_hash(s_line, length) % macro_map_size]; macro; macro = macro->hash_next)
+	{
+		if(!strncmp(macro->macro_name, s_line, length) && (macro->macro_name[length] == 0x00))
+			return macro;
+	}
+	return NULL;
+}
+
+//Appends the expansion of the macro instance in instance_node after tail and returns the new tail.
+//Formal parameters and local labels are replaced in a single pass per line, macro instances in the
+//body are expanded recursively. The label of the instance (if any) is moved to the first expanded
+//line, the caller frees instance_node.
+static linked_line* expand_macro_instance(const linked_macro* macro, linked_line* instance_node, linked_line* tail, unsigned int depth)
+{
+	if(depth > MAX_MACRO_DEPTH)
+	{
+		printf("Macro %s nested more than %d levels deep (recursive macro?) in line %lu in file %s\n", macro->macro_name, MAX_MACRO_DEPTH, instance_node->n_line, name_table[instance_node->name_index]);
+		exit(1);
+	}
+	if(debug_enable)
+		printf("Found instance of macro %s in line %lu of file %s\n", macro->macro_name, instance_node->n_line, name_table[instance_node->name_index]);
+	//get actual parameters
+	char* actual_list = instance_node->s_line + strlen(macro->macro_name);
+	actual_list += strspn(actual_list, " \t");
+	char** actual_parameters = NULL;
+	unsigned int n_actual_parameters = 0;
+	if(*actual_list)
+		n_actual_parameters = split_list(actual_list, &actual_parameters, instance_node->n_line, instance_node->name_index);
+	if(n_actual_parameters != macro->n_parameters)
+	{
+		printf("Macro %s expects %u parameter(s) but the instance in line %lu in file %s has %u\n", macro->macro_name, macro->n_parameters, instance_node->n_line, name_table[instance_node->name_index], n_actual_parameters);
+		exit(1);
+	}
+	//build replacement table: formal parameters, then local labels
+	++macro_expansion_count;
+	unsigned int n_words = macro->n_parameters + macro->n_local_labels;
+	char** from = NULL;
+	char** to = NULL;
+	if(n_words)
+	{
+		from = (char**)malloc(n_words * sizeof(char*));
+		to = (char**)malloc(n_words * sizeof(char*));
+	}
+	for(unsigned int d = 0; d < macro->n_parameters; ++d)
+	{
+		from[d] = macro->formal_parameters[d];
+		to[d] = actual_parameters[d];
+	}
+	for(unsigned int d = 0; d < macro->n_local_labels; ++d)
+	{
+		unsigned int w = macro->n_parameters + d;
+		size_t size = strlen(macro->local_labels[d]) + 24;
+		from[w] = macro->local_labels[d];
+		to[w] = (char*)malloc(size);
+		snprintf(to[w], size, "%s`%lu", macro->local_labels[d], macro_expansion_count);
+	}
+	//copy body
+	linked_line* first_tail = tail;
+	for(linked_line* macro_line = macro->line_head->next; macro_line; macro_line = macro_line->next)
+	{
+		linked_line* new_line = (linked_line*)malloc(sizeof(linked_line));
+		new_line->s_line = substitute_words_copy(macro_line->s_line, from, to, n_words);
+		new_line->s_label = NULL;
+		if(macro_line->s_label)
+		{
+			const char* label = lookup_word(macro_line->s_label, strlen(macro_line->s_label), from, to, n_words);
+			label = label ? label : macro_line->s_label;
+			new_line->s_label = (char*)malloc(str_size(label));
+			strcpy(new_line->s_label, label);
+		}
+		new_line->n_line = macro_line->n_line;
+		new_line->name_index = macro_line->name_index;
+		new_line->next = NULL;
+		const linked_macro* inner_macro = find_macro(new_line->s_line);
+		if(inner_macro)
+		{
+			tail = expand_macro_instance(inner_macro, new_line, tail, depth + 1);
+			free(new_line->s_line);
+			free(new_line);
+		}
+		else
+		{
+			tail->next = new_line;
+			tail = new_line;
+		}
+	}
+	//keep instance label
+	if(instance_node->s_label)
+	{
+		if(tail == first_tail)
+		{
+			printf("Label %s in line %lu in file %s cannot be used because macro %s produces no code\n", instance_node->s_label, instance_node->n_line, name_table[instance_node->name_index], macro->macro_name);
+			exit(1);
+		}
+		if(first_tail->next->s_label == NULL)
+			first_tail->next->s_label = instance_node->s_label;
+		else
+			free(instance_node->s_label);
+		instance_node->s_label = NULL;
+	}
+	for(unsigned int d = macro->n_parameters; d < n_words; ++d)
+	{
+		free(to[d]);
+	}
+	free(from);
+	free(to);
+	free(actual_parameters);
+	return tail;
+}
+
+//Word delimiters for EQU and macro parameter replacement
+static int is_word_delimiter(char c)
+{
+	return (c == ' ') || (c == '\t') || (c == ',') || (c == '(') || (c == ')');
+}
+
+//Returns the replacement for the word of the given length, or NULL if it is not in from[]
+static const char* lookup_word(const char* word, size_t length, char* const* from, char* const* to, unsigned int n_words)
+{
+	for(unsigned int d = 0; d < n_words; ++d)
+	{
+		if(!strncmp(from[d], word, length) && (from[d][length] == 0x00))
+			return to[d];
+	}
+	return NULL;
+}
+
+//Replaces every word of s found in from[] by the matching to[] in a single pass, so replacements are
+//never replaced again. Writes the result to out (if not NULL) and returns its length.
+static size_t substitute_words(const char* s, char* const* from, char* const* to, unsigned int n_words, char* out)
+{
+	size_t length = 0;
+	while(*s)
+	{
+		size_t word_length = 0;
+		while(s[word_length] && !is_word_delimiter(s[word_length]))
+		{
+			++word_length;
+		}
+		if(word_length == 0)	//delimiter
+		{
+			if(out)
+				out[length] = *s;
+			++length;
+			++s;
+			continue;
+		}
+		const char* replacement = lookup_word(s, word_length, from, to, n_words);
+		const char* copy = replacement ? replacement : s;
+		size_t copy_length = replacement ? strlen(replacement) : word_length;
+		if(out)
+			memcpy(out + length, copy, copy_length);
+		length += copy_length;
+		s += word_length;
+	}
+	if(out)
+		out[length] = 0x00;
+	return length;
+}
+
+static char* substitute_words_copy(const char* s, char* const* from, char* const* to, unsigned int n_words)
+{
+	char* result = (char*)malloc(substitute_words(s, from, to, n_words, NULL) + 1);
+	substitute_words(s, from, to, n_words, result);
+	return result;
+}
+
 static void free_node(linked_line* current_node)
 {
 	linked_line* next_node = NULL;
@@ -1436,7 +1608,9 @@ static void free_macro(linked_macro* current_macro)
 			break;
 		next_macro = current_macro->next;
 		free_node(current_macro->line_head);
-		free(current_macro->macro_name);	//this also frees the formal parameters
+		free(current_macro->macro_name);	//this also frees the formal parameter names
+		free(current_macro->formal_parameters);
+		free(current_macro->local_labels);
 		free(current_macro);
 		current_macro = next_macro;
 	}
@@ -1605,11 +1779,10 @@ static int str_find_word(const char* where, const char* what, unsigned int* star
 		{
 			if(!what[d])
 			{
-				if(where[offset + d] && !(where[offset + d] == 0x09 || where[offset + d] == 0x20 || where[offset + d] == 0x2C || where[offset + d] == 0x28 || where[offset + d] == 0x29))
+				if(where[offset + d] && !is_word_delimiter(where[offset + d]))
 					break;
-				if(offset)
-					if(!(where[offset - 1] == 0x09 || where[offset - 1] == 0x20 || where[offset - 1] == 0x2C || where[offset - 1] == 0x28 || where[offset - 1] == 0x29))
-						break;
+				if(offset && !is_word_delimiter(where[offset - 1]))
+					break;
 				*start = offset;
 				*end = offset + d;
 				return 1;

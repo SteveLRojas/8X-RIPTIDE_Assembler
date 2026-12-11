@@ -1,0 +1,3 @@
+`FOO
+	ORG 0
+	NOP

@@ -14,5 +14,10 @@ The output image always starts at address 0; unused words are filled with FF.
 
 The executable is created as RIPTIDE_Assembler/bin/8xasm.  
 
+## Regression tests:  
+  * cd RIPTIDE_Assembler && make test  
+
+See [RIPTIDE_Assembler/test/README.md](RIPTIDE_Assembler/test/README.md).  
+
 ## Known issues:  
 See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).  

@@ -8,9 +8,26 @@ Brief description of every function in `RIPTIDE_Assembler/`.
 
 | Function | Description |
 |----------|-------------|
-| `main` | Runs the whole assembler. It parses the command-line options (`-ASM`, `-BIN`, `-MIF`, `-COE`, `-DEBUG`), loads the source file and merges in `INCLUDE` files. Then it applies `EQU` substitutions, collects and expands macros, and finds each line's mnemonic. It splits the code into `ORG` segments, builds the label table and encodes each instruction. Finally it checks for overlapping segments and writes the BIN/MIF/COE outputs. |
+| `main` | Runs the whole assembler. It calls `parse_args` for the command-line options, loads the source file and merges in `INCLUDE` files. Then it applies `EQU` substitutions, collects the macros, expands macro instances in one pass over the code, and finds each line's mnemonic. It splits the code into `ORG` segments, builds the label table and encodes each instruction. Finally it checks for overlapping segments and writes the BIN/MIF/COE outputs. |
 | `load_file` | Reads one source file into the linked line list. It records the file name in `name_table` and converts each line to upper case. It splits each line into an optional label and the code, and strips comments and blank lines. Lines starting with `` ` `` are macro directives (`` `MACRO ``/`` `ENDMACRO ``). The directive name, including the backtick, is stored as the label, and the code field is NULL when the directive has no operands. Unknown directives are an error. A label on a line by itself is attached to the next line that has code. |
 | `include_merge` | Replaces an `INCLUDE` line in the main list with the lines just loaded from the included file. |
+
+### Macros
+
+Macro definitions are collected before expansion, so a macro can be used before its definition and
+macros can use macros defined later in the file.
+
+| Function | Description |
+|----------|-------------|
+| `split_list` | Removes spaces from a comma-separated list, splits it in place and returns the number of items and an array of pointers to them. Empty items are an error. Used for formal and actual macro parameters. |
+| `find_local_labels` | Collects the labels defined in a macro body that are not formal parameters. These labels are renamed on every expansion. |
+| `word_hash` | djb2 hash of the first `length` characters of a string. |
+| `build_macro_map` | Puts every macro into a hash table by name. Defining a name twice is an error. |
+| `find_macro` | Returns the macro whose name is the first word of a code line, or NULL. |
+| `expand_macro_instance` | Appends the expansion of one macro instance to the line list. It checks that the number of parameters matches the definition. It renames local labels to ``LABEL`n`` (n counts expansions) and replaces formal parameters and local labels in one pass per line. Instances in the body are expanded recursively, at most 64 levels deep. The instance label moves to the first expanded line. |
+| `substitute_words` | Replaces each whole word that appears in a replacement table in one pass, so replaced text is never replaced again. Called once to get the length and once to write the result. |
+| `substitute_words_copy` | Returns a newly allocated copy of a string with `substitute_words` applied. |
+| `lookup_word` | Returns the replacement for a word from a replacement table, or NULL if the word is not in it. |
 
 ### Instruction encoders
 
@@ -40,12 +57,12 @@ Each encoder fills `instruction_high`/`instruction_low` of one instruction and, 
 
 | Function | Description |
 |----------|-------------|
-| `str_comp_word` | Returns 1 if `str1` begins with the word `str2`, followed by a space, a tab or the end of the string. Used for `EQU` and macro-name matching. |
+| `str_comp_word` | Returns 1 if `str1` begins with the word `str2`, followed by a space, a tab or the end of the string. Used for `EQU` matching. |
+| `is_word_delimiter` | Returns 1 for the characters that separate words in `EQU` and macro replacement: space, tab, `,`, `(` and `)`. |
 | `find_and_replace` | Replaces every whole-word occurrence of a name with new text, in the labels and code of all following lines. Used for `EQU` substitution. |
-| `str_find_word` | Finds the first whole-word occurrence of `what` in `where`. A word is delimited by space, tab, `,`, `(` or `)`. It returns the word's start and end positions. |
+| `str_find_word` | Finds the first whole-word occurrence of `what` in `where`. Words are delimited as in `is_word_delimiter`. It returns the word's start and end positions. |
 | `str_replace` | Replaces the text between two positions of a heap string with new text, and allocates a new string for the result. |
 | `str_size` | Returns the length of a string including its terminating NUL. |
-| `str_equal_nocase` | Case-insensitive comparison of two whole strings. Used for the command-line options. |
 | `str_or_empty` | Returns the string, or `""` if it is NULL. Used for debug printing. |
 | `replace_file_extension` | Returns a newly allocated copy of a file name with its extension replaced or appended. Only a dot in the file name itself counts as an extension, so dots in directory names and a leading dot are ignored. |
 
@@ -65,11 +82,20 @@ Each encoder fills `instruction_high`/`instruction_low` of one instruction and, 
 | Function | Description |
 |----------|-------------|
 | `free_node` | Frees a list of source lines, including their label and code strings. |
-| `free_macro` | Frees the macro list, including each macro's body lines and its name/parameter buffer. |
+| `free_macro` | Frees the macro list, including each macro's body lines, its name/parameter buffer and its parameter and local label arrays. |
 | `free_source_segment` | Frees the list of source segments and their source nodes. |
 | `free_source` | Frees a list of source nodes, including their label and operand strings. |
 | `free_binary_segment` | Frees the list of binary segments and their instructions. |
 | `free_instruction` | Frees a list of encoded instructions. |
+
+## argparse.c
+
+| Function | Description |
+|----------|-------------|
+| `parse_args` | Parses the command-line options `-ASM`, `-BIN`, `-MIF`, `-COE` and `-DEBUG` (case-insensitive, abbreviations such as `-AS` are allowed). A bare argument is the source file. It sets `asm_index`, `bin_index`, `mif_index`, `coe_index` and `debug_enable`, and exits if no source or output file is given. |
+| `str_comp_partial` | Returns 1 if one string is a prefix of the other. Used to match abbreviated options. |
+| `str_equal_nocase` | Case-insensitive comparison of two whole strings. |
+| `to_caps` | Converts a string to upper case in place. Text in quotes and after `;` is left unchanged. |
 
 ## label_hash.c
 

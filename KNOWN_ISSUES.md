@@ -1,8 +1,10 @@
 # 8xasm Known Issues
 
-Status as of changelog Revision 6. Each issue lists a minimal reproducer and a suggested fix.
-"Confirmed" means the reproducer was run against Revision 6. "Code reading" means the issue was
-found by inspection only.
+Status as of changelog Revision 8. Each issue lists a minimal reproducer and a suggested fix.
+"Confirmed" means the reproducer was run against the revision it was reported for. "Code reading"
+means the issue was found by inspection only.
+
+Fixed issues have regression tests in `RIPTIDE_Assembler/test` (see the README there).
 
 All reproducers assume the RIPTIDE-III register defines (`AUX EQU R0`, `IVL EQU R7`, ...).
 
@@ -23,14 +25,7 @@ All reproducers assume the RIPTIDE-III register defines (`AUX EQU R0`, `IVL EQU 
   is not checked.
 - Code quality: merged ALU encoders, debug-only macro messages, no NULL `%s` in debug output, code
   moved out of headers, warning-free build with `-Wall -Wextra -Wconversion`, no `-march=native`.
-- Issue 1 (bare `ENDMACRO` deleted the next line of code). Macro directives are now written
-  `` `MACRO `` / `` `ENDMACRO `` and are recognized in `load_file` before label handling, so a
-  bare `` `ENDMACRO `` no longer takes the following line. `MACRO` and `ENDMACRO` are no longer
-  reserved and can be used as labels. The old syntax without the backtick is no longer accepted
-  (it ends in an "Invalid mnemonic" error). New errors: unknown directive (for example
-  `` `FOO ``), `` `MACRO `` without a name, `` `ENDMACRO `` without `` `MACRO ``, and `` `MACRO ``
-  inside a macro definition.
-  
+
 ## Fixed in Revision 7
 
 - Issue 1 (bare `ENDMACRO` deleted the next line of code). Macro directives are now written
@@ -40,39 +35,39 @@ All reproducers assume the RIPTIDE-III register defines (`AUX EQU R0`, `IVL EQU 
   (it ends in an "Invalid mnemonic" error). New errors: unknown directive (for example
   `` `FOO ``), `` `MACRO `` without a name, `` `ENDMACRO `` without `` `MACRO ``, and `` `MACRO ``
   inside a macro definition.
-- Issue 22 (`examples/8X-RIPTIDE_test.asm` does not assemble). 8X-RIPTIDE_test.asm updated with new `` `HIGH `` and `` `LOW keywords ``.
-- Issue 23 (The manual shows the old macro syntax). Updated documentation with new macro syntax.
+- Issue 22 (`examples/8X-RIPTIDE_test.asm` did not assemble) and issue 23 (the manual showed the
+  old macro syntax).
+
+## Fixed in Revision 8
+
+Macro expansion was rewritten. All macros are collected first and looked up by name in a hash
+table. Expansion is a single pass over the code, and instances inside a macro body are expanded
+recursively, so the time is proportional to the size of the expanded code.
+
+- Issue 2 (parameters substituted one after another). Formal parameters are replaced in a single
+  pass per line, so replaced text is never replaced again. `SWAP Y,R3` now gives `MOVE Y,AUX` /
+  `MOVE R3,Y`. An actual parameter equal to its formal (`SAME R5` for `` `MACRO SAME R5 ``) no longer
+  hangs the assembler.
+- Issue 3 (tab after the macro name). Spaces and tabs are accepted between the macro name and the
+  parameters, in definitions and instances.
+- Issue 4 (wrong parameter count was a warning). A wrong number of parameters is now an error, also
+  for parameters given to a macro without parameters. Empty parameters (`TWO R1,,R2`) and duplicate
+  formal parameter names are errors.
+- Issue 5 (labels in a macro body duplicated). Labels defined in a macro body are local: each
+  expansion renames them to `` LABEL`n ``, where n counts expansions, together with the references
+  to them in the body. A label that is a formal parameter is not renamed, so a macro can still define
+  a label chosen by the caller (`` `MACRO ENTRY NAME `` / `NAME NOP`).
+- Issue 6 (macros using other macros). Macros can use macros defined before or after them. Nesting
+  is limited to 64 levels, so a recursive macro is an error instead of a hang.
+- Issue 7 (empty macro body hung the assembler). An empty macro produces no code. A label on an
+  instance of an empty macro is an error, because there is no line to attach it to.
+- Defining two macros with the same name is an error. Before, the first definition was used.
 
 ## Open issues
 
 Issue numbers are kept stable; fixed issues are removed from this list and noted above.
 
 ### Macros
-
-2. **Parameters are substituted one after another** (confirmed in review). With
-   `` `MACRO SWAP X,Y `` / `MOVE X,AUX` / `MOVE Y,X`, the instance `SWAP Y,R3` first rewrites `X` to `Y`
-   and then rewrites every `Y` (including the new one) to `R3`. Fix: substitute all formal
-   parameters in a single pass per line, or rename formals to unique placeholders first.
-
-3. **A tab after the macro name in an instance drops all parameters** (confirmed in review). Only
-   `' '` is accepted as the separator. Fix: also accept `'\t'`.
-
-4. **Wrong parameter count is only a warning** (confirmed). `TWO R1` for `` `MACRO TWO A,B `` prints a
-   warning and leaves `B` in the code, which later fails with an unrelated error. Fix: make it an
-   error.
-
-5. **Labels inside a macro body are duplicated on every expansion** (confirmed). Two expansions
-   of a macro containing `LOOP NZT R1, LOOP` produce two `LOOP` labels; both branches go to the
-   first one and assembly succeeds (see issue 13). Fix: support local labels, for example by
-   appending an expansion counter to labels defined in the macro body.
-
-6. **Macros using other macros only work if the inner macro is defined after the outer one**
-   (confirmed). Expansion runs once per macro in definition order. Fix: expand repeatedly until
-   no instance is found (with a depth limit), or expand macro bodies recursively.
-
-7. **A macro with an empty body hangs the assembler** (confirmed, also in Revision 5). Fix:
-   handle an empty copy list in the expansion loop (`current_macro_copy_line` stays at the dummy
-   head).
 
 8. **A label on a macro instance is lost if the first line of the macro body also has a label**
    (code reading). Fix: emit a separate label-only node, or allow several labels per address.
@@ -115,12 +110,20 @@ Issue numbers are kept stable; fixed issues are removed from this list and noted
     so `ORG FOO2` with an undefined `FOO2` silently becomes `ORG 2`. EQU names do work because
     they are substituted first. Fix: use `label_or_immediate_value` (constants only).
 
+24. **`[` and `]` are not word delimiters** (code reading). EQU and macro parameter replacement
+    only split words at space, tab, `,`, `(` and `)`, so `N` in `XEC TABLE(R1)[N]` is not
+    replaced when `N` is an EQU or a macro parameter. Fix: add `[` and `]` to
+    `is_word_delimiter`.
+
 ### Source parsing
 
 17. **Labels can be lost silently** (confirmed):
     - A label-only line followed by another label line loses the first label
       (`FIRST` / `SECOND NOP` / `JMP FIRST` fails with "Unable to find label").
     - A label on an `ORG` line is lost.
+    - A label-only line directly before a `` `MACRO `` or `` `ENDMACRO `` line is lost. A label at
+      the end of a macro body (`NZT R1,DONE` / ... / `DONE` / `` `ENDMACRO ``) therefore fails with
+      "Unable to find label", or with the SIGFPE of issue 14 if the program has no other labels.
     Fix: keep a list of pending labels, or allow several labels per address.
 
 18. **Lines longer than 255 characters are split** (confirmed). `fgets` reads in 256-byte pieces;

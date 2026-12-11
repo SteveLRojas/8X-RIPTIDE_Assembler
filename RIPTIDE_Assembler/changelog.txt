@@ -62,3 +62,13 @@ Revision 7:
     Added errors for unknown directives, `MACRO without a name, `ENDMACRO without `MACRO, and `MACRO inside a macro definition.
     Updated RIPTIDE_test.asm with new `HIGH and `LOW keywords.
     Updated documentation with new macro keywords.
+
+Revision 8:
+    Rewrote macro expansion: macros are looked up in a hash table and expanded in a single pass, nested instances are expanded recursively.
+    Fixed macro parameters being substituted one after another (and hanging when an actual parameter equals its formal).
+    Tabs are now accepted between a macro name and its parameters.
+    A wrong number of macro parameters, empty parameters, duplicate formal parameters, and redefined macros are now errors.
+    Labels defined in a macro body are now local to each expansion (renamed to LABEL`n). Labels that are formal parameters are not renamed.
+    Macros can now use macros defined later in the file. Nesting is limited to 64 levels.
+    Fixed hang on macros with an empty body.
+    Added regression tests (test/run_tests.sh, make test).
