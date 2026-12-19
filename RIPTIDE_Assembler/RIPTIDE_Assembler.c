@@ -60,6 +60,7 @@ static linked_macro** macro_map = NULL;
 static unsigned int macro_map_size = 0;
 static unsigned long macro_expansion_count = 0;
 
+static char* resolve_include_path(const char* including_file, const char* include_file);
 static void load_file(const char* file_name, linked_line* head);
 static void include_merge(linked_line* prev_node, linked_line* include_node, linked_line* new_head);
 static void m_alu(linked_source* current_source, linked_instruction* current_instruction, uint8_t opcode);
@@ -171,7 +172,17 @@ int main(int argc, char** argv)
 				exit(1);
 			}
 			*end = 0x00;
-			load_file(start + 1, new_head);
+
+			char* include_path = resolve_include_path(name_table[current_node->name_index], start + 1);
+
+			if(include_path == NULL)
+			{
+				fprintf(stderr, "Memory allocation error resolving include path\n");
+				exit(1);
+			}
+
+			load_file(include_path, new_head);
+			free(include_path);
 			include_merge(prev_node, current_node, new_head);
 			free(current_node->s_label);
 			free(current_node->s_line);
@@ -398,7 +409,7 @@ int main(int argc, char** argv)
 			if(strncmp(current_node->s_line, mnemonics[d], mnemonic_length))
 				continue;
 			char next = current_node->s_line[mnemonic_length];
-			if(!isalnum((unsigned char)next) && (next != '_'))
+			if((next == ' ') || (next == '\t') || (next == 0x00))
 			{
 				current_node->mnemonic_index = d;
 				current_node->mnemonic_end = (unsigned int)mnemonic_length;
@@ -635,15 +646,32 @@ int main(int argc, char** argv)
 	{
 		unsigned long written = 0;
 		FILE *f = fopen(argv[bin_index], "wb");
-		while (written < prg_size)
+
+		if(f == NULL)
 		{
-			written += (unsigned long)fwrite(output_arr + written, sizeof(uint8_t), prg_size - written, f);
-			if (written == 0)
-			{
-				printf("Error writing output file!\n");
-			}
+			fprintf(stderr, "Error opening output file: %s\n", argv[bin_index]);
+			exit(1);
 		}
-		fclose(f);
+
+		while(written < prg_size)
+		{
+			size_t n = fwrite(output_arr + written, sizeof(uint8_t), prg_size - written, f);
+
+			if(n == 0)
+			{
+				fprintf(stderr, "Error writing output file!\n");
+				fclose(f);
+				exit(1);
+			}
+
+			written += (unsigned long)n;
+		}
+
+		if(fclose(f) != 0)
+		{
+			fprintf(stderr, "Error closing output file!\n");
+			exit(1);
+		}
 	}
 	if(mif_index)
 		write_mif(argv[mif_index], output_arr, prg_size);
@@ -651,6 +679,47 @@ int main(int argc, char** argv)
 		write_coe(argv[coe_index], output_arr, prg_size);
 	free(output_arr);
 	return 0;
+}
+
+static char* resolve_include_path(const char* including_file, const char* include_file)
+{
+    // Absolute Unix or Windows path: leave unchanged.
+    if(include_file[0] == '/' || include_file[0] == '\\' || (isalpha((unsigned char)include_file[0]) && include_file[1] == ':'))
+    {
+        char* result = malloc(strlen(include_file) + 1);
+        if(result)
+            strcpy(result, include_file);
+        return result;
+    }
+
+    // Find the last directory separator in the including file.
+    const char* slash1 = strrchr(including_file, '/');
+    const char* slash2 = strrchr(including_file, '\\');
+    const char* slash = slash1;
+
+    if(slash2 && (!slash || slash2 > slash))
+        slash = slash2;
+
+    // No directory component: use the include filename as-is.
+    if(!slash)
+    {
+        char* result = malloc(strlen(include_file) + 1);
+        if(result)
+            strcpy(result, include_file);
+        return result;
+    }
+
+    size_t dir_len = (size_t)(slash - including_file + 1);
+    size_t include_len = strlen(include_file);
+
+    char* result = malloc(dir_len + include_len + 1);
+    if(!result)
+        return NULL;
+
+    memcpy(result, including_file, dir_len);
+    memcpy(result + dir_len, include_file, include_len + 1);
+
+    return result;
 }
 
 static void load_file(const char* file_name, linked_line* head)
@@ -687,13 +756,14 @@ static void load_file(const char* file_name, linked_line* head)
 	{
 		++current_source_line;
 		//convert to all caps
-		for(int i = 0; i < 256; ++i)
+		/*for(int i = 0; i < 256; ++i)
 		{
 			if(current_line[i] == 0x00)
 				break;
 			if((current_line[i] >= 'a') && (current_line[i] <= 'z'))
 				current_line[i] = (char)(current_line[i] - 0x20);
-		}
+		}*/
+		to_caps(current_line);
 		if(current_line[0] != ';')
 		{
 			if(current_line[0] == '`')
@@ -1004,12 +1074,15 @@ static void m_xec(linked_source* current_source, linked_instruction* current_ins
 	uint8_t reg_value;
 
 	remove_spaces(operands);
-	for(unsigned int i = 0; i < operands_len; i++){
+	for(unsigned int i = 0; i < operands_len; i++)
+	{
 		if (operands[i] == '(')
 		{
 			operands[i] = '\0';
-			for(unsigned int j = i + 1; j < operands_len; j++){
-				if (operands[j] == ')') { 
+			for(unsigned int j = i + 1; j < operands_len; j++)
+			{
+				if (operands[j] == ')')
+				{ 
 					operands[j] = '\0';
 					insides = operands + i + 1;
 					size = operands + j + 1;
@@ -1903,4 +1976,3 @@ static void write_coe(const char* out_name, const uint8_t* out_data, unsigned lo
 	fclose(coe_file);
 	free(new_name);
 }
-

@@ -63,6 +63,14 @@ recursively, so the time is proportional to the size of the expanded code.
   instance of an empty macro is an error, because there is no line to attach it to.
 - Defining two macros with the same name is an error. Before, the first definition was used.
 
+## Fixed in Revision 9
+
+- Issue 21 (The `-BIN` output file is not checked). Return value of fopen() and fwrite() is now checked for errors.
+- Issue 20 (Mnemonic followed directly by a comma is accepted).
+  Changed mnemonic recognition to require whitespace or nothing following a mnemonic.
+- Issue 19 (Include file names are uppercased and opened relative to the current directory).
+  Text in quotes is not converted to caps, and included files are opened relative to the including file.
+
 ## Open issues
 
 Issue numbers are kept stable; fixed issues are removed from this list and noted above.
@@ -130,17 +138,3 @@ Issue numbers are kept stable; fixed issues are removed from this list and noted
     the remainder of a long comment becomes a label (for example `XXXX...`) on the next line. Fix:
     detect a missing newline and either error out or read the rest of the line.
 
-19. **Include file names are uppercased and opened relative to the current directory** (code
-    reading). This breaks on case-sensitive file systems for lowercase names and when the
-    assembler is run from another directory. Fix: keep the original case of the quoted name and
-    resolve it relative to the including file.
-
-20. **Mnemonic followed directly by a comma is accepted** (confirmed). `XOR, R11, AUX` assembles
-    like `XOR R11, AUX`. This form exists in `RIPTIDE-III/Software/riptide3_snake.asm` line 1231,
-    so it was kept for compatibility.
-
-### Output
-
-21. **The `-BIN` output file is not checked** (code reading). `fopen` is not checked for NULL, and
-    if `fwrite` writes nothing the loop never ends. Fix: check `fopen` and exit when `fwrite`
-    returns 0.

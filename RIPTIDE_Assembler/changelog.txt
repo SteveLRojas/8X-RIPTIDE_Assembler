@@ -72,3 +72,8 @@ Revision 8:
     Macros can now use macros defined later in the file. Nesting is limited to 64 levels.
     Fixed hang on macros with an empty body.
     Added regression tests (test/run_tests.sh, make test).
+
+Revision 9:
+    Check return value of fopen and fwrite when writing binary file
+    Changed mnemonic recognition to no longer accept mnemonics followed by a coma.
+    Included file names are not converted to caps, and are opened relative to the file includeing them.
